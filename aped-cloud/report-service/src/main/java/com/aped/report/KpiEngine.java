@@ -21,10 +21,11 @@ final class KpiEngine {
     /**
      * @param raws task-service 返回的原始行：{id, code, courier, grid_code, pickups,
      *             deliveries, exceptions, measured, on_time_cnt}（员工表序）
+     * @param weights 由 ReportStore.getWeights() 从 kpi_weights 库表读出的权重（已按 weight 降序、归一）
      * @return 与 computeKpi() 返回同构的 Map：{weights, rows, ranked_count, min_sample, method}
      */
-    static Map<String, Object> computeKpi(List<Map<String, Object>> raws) {
-        List<ReportStore.Weight> weights = ReportStore.getWeights();
+    static Map<String, Object> computeKpi(List<Map<String, Object>> raws,
+                                           List<ReportStore.Weight> weights) {
 
         // ---- 行组装：metrics / extras / sample_ok ----
         List<Map<String, Object>> rows = new ArrayList<>();

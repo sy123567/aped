@@ -1,0 +1,377 @@
+# aped-cloud 一键部署（Docker Compose）
+# 用法（在 aped-cloud/ 目录下）：
+#   docker compose up --build -d     # 首次构建镜像并启动全部 18 个容器
+#   docker compose ps                # 看各容器状态（都要 healthy / running）
+#   docker compose logs -f gateway-service   # 看某个服务的日志
+#   docker compose down              # 停掉并删容器（数据卷保留，下次 up 数据还在）
+#   docker compose down -v           # 连数据卷一起删（恢复全新状态，慎用）
+#
+# 包含：MySQL 8.0（12 个业务库）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 15672，
+# 目前没有服务向它发消息，先把中间件位子占好，供后续消息接入）+ Eureka + 网关 + 12 个微服务。
+# 各服务通过环境变量连中间件（见各服务 application.yml 的 ${MYSQL_HOST} / ${REDIS_HOST} 占位）；
+# Eureka 注册地址与实例主机名同样由环境变量覆盖，容器之间用服务名互相访问。
+# 镜像构建用 BuildKit 缓存挂载共享 Maven 本地库，多服务构建不用重复下载依赖。
+# 入口：http://localhost:8080/api ，账号 admin / 123456。
+
+x-common-service: &common-service
+  build:
+    context: .
+    dockerfile: Dockerfile
+  # 注意：environment 不放锚点里——各服务都自带完整的 environment 块（YAML 合并时
+  # 自带块会整体覆盖锚点的），放锚点里反而会被静默丢弃、造成误解。MySQL/Redis/Eureka
+  # 的连接信息见各服务的 environment。
+  depends_on:
+    eureka:
+      condition: service_healthy
+    mysql:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/$$PORT'"]
+    interval: 10s
+    timeout: 3s
+    retries: 40
+  restart: unless-stopped
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: aped-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_DATABASE: aped_auth
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot123"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: aped-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    container_name: aped-rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: aped
+      RABBITMQ_DEFAULT_PASS: aped123
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  eureka:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: eureka-server
+    container_name: aped-eureka
+    environment:
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8761:8761"
+    depends_on: {}
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8761'"]
+      interval: 10s
+      timeout: 3s
+      retries: 40
+
+  gateway-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: gateway-service
+    container_name: aped-gateway
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: gateway-service
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8080:8080"
+    depends_on:
+      eureka:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080'"]
+      interval: 10s
+      timeout: 3s
+      retries: 40
+
+  auth-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: auth-service
+    container_name: aped-auth
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: auth-service
+      PORT: 8100
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8100:8100"
+
+  order-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: order-service
+    container_name: aped-order
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: order-service
+      PORT: 8101
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8101:8101"
+
+  customer-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: customer-service
+    container_name: aped-customer
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: customer-service
+      PORT: 8102
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8102:8102"
+
+  rate-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: rate-service
+    container_name: aped-rate
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: rate-service
+      PORT: 8103
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8103:8103"
+
+  billing-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: billing-service
+    container_name: aped-billing
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: billing-service
+      PORT: 8104
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8104:8104"
+
+  dispatch-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: dispatch-service
+    container_name: aped-dispatch
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: dispatch-service
+      PORT: 8105
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8105:8105"
+
+  task-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: task-service
+    container_name: aped-task
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: task-service
+      PORT: 8106
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8106:8106"
+
+  exception-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: exception-service
+    container_name: aped-exception
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: exception-service
+      PORT: 8107
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8107:8107"
+
+  claim-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: claim-service
+    container_name: aped-claim
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: claim-service
+      PORT: 8108
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8108:8108"
+
+  track-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: track-service
+    container_name: aped-track
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: track-service
+      PORT: 8109
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8109:8109"
+
+  report-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: report-service
+    container_name: aped-report
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: report-service
+      PORT: 8110
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8110:8110"
+
+  notify-service:
+    <<: *common-service
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        MODULE: notify-service
+    container_name: aped-notify
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: 3306
+      MYSQL_USER: aped
+      MYSQL_PASSWORD: aped123
+      EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
+      EUREKA_INSTANCE_HOSTNAME: notify-service
+      PORT: 8111
+      JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
+    ports:
+      - "8111:8111"
+
+volumes:
+  mysql-data:
+  redis-data:
+  rabbitmq-data:

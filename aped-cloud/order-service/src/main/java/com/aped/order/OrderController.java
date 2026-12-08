@@ -7,7 +7,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,7 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
  * - POST /orders/quote 运费试算：本地不算钱，组装参数后经 Feign 调 rate-service 计费引擎，
  *   返回体与原版一致（computeFee 结果 + promise_time）。
  * - POST /orders       下单与取件预约登记：校验/服务范围/编号规则与原版逐项一致，
- *   预估费同样来自 rate-service；订单先存内存（落库留待后续批次）。
+ *   预估费同样来自 rate-service；订单存 MySQL 库（落库版，2026-12-08，重启不丢）。
  * - GET  /orders       订单列表：客户只看自己（原版口径），附 customer_name/monthly。
  * 身份来自网关注入的 X-User-* 头（同批次 1 口径）；POST /orders 的角色限制
  * 对应原版 allow('dispatcher','customer')（admin 恒通过），在服务内执行。
@@ -38,18 +37,18 @@ public class OrderController {
     private final TrackClient trackClient;
     private final NotifyClient notifyClient;
     private final TaskClient taskClient;
+    private final OrderStore store;
 
-    /** 内存订单表（原版 orders 表的内存等价；重启即重置，落库留待后续批次）。 */
-    private final List<Map<String, Object>> orders = new ArrayList<>();
-    private final AtomicLong idSeq = new AtomicLong(0);
+    /** 下单编号生成 + 入库的互斥锁（与原版 synchronized 块同口径，保证并发下单不重号）。 */
     private final Object lock = new Object();
 
     public OrderController(RateClient rateClient, TrackClient trackClient,
-                           NotifyClient notifyClient, TaskClient taskClient) {
+                           NotifyClient notifyClient, TaskClient taskClient, OrderStore store) {
         this.rateClient = rateClient;
         this.trackClient = trackClient;
         this.notifyClient = notifyClient;
         this.taskClient = taskClient;
+        this.store = store;
     }
 
     /* ---------------- 轨迹/通知旁路写入（best-effort，失败不阻断主流程） ---------------- */
@@ -219,26 +218,25 @@ public class OrderController {
 
         Map<String, Object> order;
         synchronized (lock) {
-            String orderNo = nextOrderNo();
-            long id = idSeq.incrementAndGet();
-            order = new LinkedHashMap<>();
-            order.put("id", id);
-            order.put("order_no", orderNo);
-            order.put("customer_id", customerId);
-            order.put("sender", sender);
-            order.put("recv_name", recvName);
-            order.put("recv_phone", asString(body.get("recv_phone")) == null ? "" : asString(body.get("recv_phone")));
-            order.put("recv_addr", recvAddr);
-            order.put("category", asString(body.get("category")) == null ? "" : asString(body.get("category")));
-            order.put("weight", hasWeight ? PricingNum.of(weight) : null);
-            order.put("slot", slot);
-            order.put("status", "待派单");
-            order.put("created_at", LocalDateTime.now().format(FMT));
-            order.put("est_fee", est.get("total"));
-            order.put("area_note", area.note());
-            order.put("cancel_reason", null);
-            order.put("cancelled_at", null);
-            orders.add(order);
+            // 订单号生成 + 入库在同一锁内（与原版同口径）；计数改为数库里当日行数（见 OrderStore.nextOrderNo）
+            String orderNo = store.nextOrderNo();
+            Order entity = new Order();
+            entity.setOrderNo(orderNo);
+            entity.setCustomerId(customerId);
+            entity.setSender(sender);
+            entity.setRecvName(recvName);
+            entity.setRecvPhone(asString(body.get("recv_phone")) == null ? "" : asString(body.get("recv_phone")));
+            entity.setRecvAddr(recvAddr);
+            entity.setCategory(asString(body.get("category")) == null ? "" : asString(body.get("category")));
+            entity.setWeight(hasWeight ? weight : null);
+            entity.setSlot(slot);
+            entity.setStatus("待派单");
+            entity.setCreatedAt(LocalDateTime.now().format(FMT));
+            entity.setEstFee(est.get("total") instanceof Number n ? n.doubleValue() : null);
+            entity.setAreaNote(area.note());
+            entity.setCancelReason(null);
+            entity.setCancelledAt(null);
+            order = OrderStore.toMap(store.save(entity));
         }
 
         // 轨迹「下单受理」+ 通知记录（原版在下单事务内写 event；微服务版旁路 best-effort）
@@ -275,12 +273,9 @@ public class OrderController {
         }
         Long oid = asLong(id);
         Map<String, Object> order = null;
-        synchronized (lock) {
-            if (oid != null) {
-                for (Map<String, Object> o : orders) {
-                    if (oid.equals(o.get("id"))) { order = o; break; }
-                }
-            }
+        if (oid != null) {
+            Order found = store.byId(oid);
+            if (found != null) order = OrderStore.toMap(found);
         }
         if (order == null) return fail("订单不存在", HttpStatus.NOT_FOUND);
         if ("customer".equals(idn.role())) {
@@ -311,32 +306,15 @@ public class OrderController {
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(m);
         }
 
-        synchronized (lock) {
-            order.put("status", "已取消");
-            order.put("cancel_reason", reason);
-            order.put("cancelled_at", LocalDateTime.now().format(FMT));
-        }
+        Order cancelled = store.cancel(oid, reason, LocalDateTime.now().format(FMT));
+        if (cancelled == null) return fail("订单不存在", HttpStatus.NOT_FOUND);
+        order = OrderStore.toMap(cancelled);
         writeEvent("订单取消", reason, String.valueOf(order.get("order_no")));
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("order_no", order.get("order_no"));
         data.put("status", "已取消");
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
-    }
-
-    /** 对应 helpers.js nextNo('SO','orders','order_no')：SO + yymmdd + 5 位流水（按当日已有单量续编）。 */
-    private String nextOrderNo() {
-        String base = "SO" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyMMdd"));
-        long count = orders.stream()
-                .filter(o -> String.valueOf(o.get("order_no")).startsWith(base)).count();
-        long n = count + 1;
-        String no;
-        while (true) {
-            no = base + String.format("%05d", n);
-            String candidate = no;
-            if (orders.stream().noneMatch(o -> candidate.equals(o.get("order_no")))) return no;
-            n++;
-        }
     }
 
     /* ---------------- 订单列表 ---------------- */
@@ -347,18 +325,14 @@ public class OrderController {
         if (idn == null) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         boolean own = "customer".equals(idn.role());
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (lock) {
-            List<Map<String, Object>> copy = new ArrayList<>(orders);
-            copy.sort((a, b2) -> Long.compare((Long) b2.get("id"), (Long) a.get("id")));
-            for (Map<String, Object> o : copy) {
-                Long cid = (Long) o.get("customer_id");
-                if (own && (idn.customerId() == null || !idn.customerId().equals(cid))) continue;
-                Map<String, Object> row = new LinkedHashMap<>(o);
-                OrderData.CustomerInfo c = OrderData.customer(cid);
-                row.put("customer_name", c == null ? null : c.name());
-                row.put("monthly", c == null ? null : c.monthly());
-                out.add(row);
-            }
+        for (Order o : store.listDesc()) {
+            Map<String, Object> row = OrderStore.toMap(o);
+            Long cid = (Long) row.get("customer_id");
+            if (own && (idn.customerId() == null || !idn.customerId().equals(cid))) continue;
+            OrderData.CustomerInfo c = OrderData.customer(cid);
+            row.put("customer_name", c == null ? null : c.name());
+            row.put("monthly", c == null ? null : c.monthly());
+            out.add(row);
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
@@ -384,12 +358,9 @@ public class OrderController {
 
     @GetMapping("/internal/orders/{id}")
     public ResponseEntity<?> internalGet(@PathVariable long id) {
-        synchronized (lock) {
-            for (Map<String, Object> o : orders) {
-                if ((Long) o.get("id") == id) {
-                    return ResponseEntity.ok(Map.of("ok", true, "data", new LinkedHashMap<>(o)));
-                }
-            }
+        Order o = store.byId(id);
+        if (o != null) {
+            return ResponseEntity.ok(Map.of("ok", true, "data", OrderStore.toMap(o)));
         }
         return fail("订单不存在", HttpStatus.NOT_FOUND);
     }
@@ -399,13 +370,9 @@ public class OrderController {
                                             @RequestBody(required = false) Map<String, Object> b) {
         String status = b == null ? null : asString(b.get("status"));
         if (status == null || status.isBlank()) return fail("status 必填", HttpStatus.BAD_REQUEST);
-        synchronized (lock) {
-            for (Map<String, Object> o : orders) {
-                if ((Long) o.get("id") == id) {
-                    o.put("status", status);
-                    return ResponseEntity.ok(Map.of("ok", true, "data", new LinkedHashMap<>(o)));
-                }
-            }
+        Order o = store.setStatus(id, status);
+        if (o != null) {
+            return ResponseEntity.ok(Map.of("ok", true, "data", OrderStore.toMap(o)));
         }
         return fail("订单不存在", HttpStatus.NOT_FOUND);
     }
@@ -413,28 +380,22 @@ public class OrderController {
     /** 按订单号取整行（批次 6：track-service 以订单号查轨迹时反查订单）。 */
     @GetMapping("/internal/orders/by-no/{orderNo}")
     public ResponseEntity<?> internalGetByNo(@PathVariable String orderNo) {
-        synchronized (lock) {
-            for (Map<String, Object> o : orders) {
-                if (orderNo.equals(o.get("order_no"))) {
-                    return ResponseEntity.ok(Map.of("ok", true, "data", new LinkedHashMap<>(o)));
-                }
-            }
+        Order o = store.byOrderNo(orderNo);
+        if (o != null) {
+            return ResponseEntity.ok(Map.of("ok", true, "data", OrderStore.toMap(o)));
         }
         return fail("订单不存在", HttpStatus.NOT_FOUND);
     }
 
     @GetMapping("/internal/orders/stats")
     public ResponseEntity<?> internalStats() {
-        synchronized (lock) {
-            long pending = orders.stream().filter(o -> "待派单".equals(o.get("status"))).count();
-            // 批次 6 工作台口径：待派单 + 待揽收（原版 /board 的 pendingOrders）
-            long pendingOrders = orders.stream()
-                    .filter(o -> "待派单".equals(o.get("status")) || "待揽收".equals(o.get("status"))).count();
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("pending", pending);
-            data.put("pending_orders", pendingOrders);
-            return ResponseEntity.ok(Map.of("ok", true, "data", data));
-        }
+        long pending = store.countByStatus("待派单");
+        // 批次 6 工作台口径：待派单 + 待揽收（原版 /board 的 pendingOrders）
+        long pendingOrders = pending + store.countByStatus("待揽收");
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("pending", pending);
+        data.put("pending_orders", pendingOrders);
+        return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     /* ---------------- 入参小工具 ---------------- */
@@ -461,14 +422,5 @@ public class OrderController {
 
     private static boolean isBlank(String s) {
         return s == null || s.isEmpty();
-    }
-
-    /** JSON 数值形态与 JS 一致：整数不带小数点。 */
-    private static final class PricingNum {
-        static Object of(Double v) {
-            if (v == null) return null;
-            if (v == Math.rint(v) && Math.abs(v) < 1e15) return (long) v.doubleValue();
-            return v;
-        }
     }
 }

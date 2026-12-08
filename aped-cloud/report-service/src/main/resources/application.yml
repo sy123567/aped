@@ -3,6 +3,19 @@ server:
 spring:
   application:
     name: report-service
+  # MySQL 落库（2026-12-08）：库 aped_report，重启不丢；主机/端口/账号用环境变量覆盖，Docker 里由 compose 注入
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/aped_report?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:123456}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
 eureka:
   instance:
     hostname: localhost

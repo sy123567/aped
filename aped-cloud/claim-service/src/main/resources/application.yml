@@ -3,6 +3,24 @@ server:
 spring:
   application:
     name: claim-service
+  # MySQL 落库（2026-12-08）：库 aped_claim，重启不丢；主机/端口/账号用环境变量覆盖，Docker 里由 compose 注入
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/aped_claim?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:123456}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+# 理赔对账（2026-12-08）：启动 1 分钟后首跑、之后每 10 分钟一轮；改间隔只改这里
+aped:
+  reconcile:
+    initial-delay-ms: 60000
+    interval-ms: 600000
 eureka:
   instance:
     hostname: localhost

@@ -24,11 +24,8 @@ public class InternalTransitController {
 
     @GetMapping("/internal/transit/security-passed")
     public ResponseEntity<?> securityPassed(@RequestParam("waybill_no") String waybillNo) {
-        boolean passed;
-        synchronized (store.lock) {
-            passed = store.transitLogs.stream()
-                    .anyMatch(t -> waybillNo.equals(t.waybillNo) && t.security == 1);
-        }
+        // security=1 的中转登记是否存在（原版 claim-engine 查 transit_logs WHERE security=1）
+        boolean passed = store.transitSecurityPassed(waybillNo);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("waybill_no", waybillNo);
         data.put("security_passed", passed);
