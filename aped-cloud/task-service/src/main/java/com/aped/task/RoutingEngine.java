@@ -11,7 +11,8 @@ import java.util.Map;
  * ① 降级到异类型枢纽时 mode/mode_label/eta 仍按最初选定的 mode 计算（原版未改 mode 变量）；
  * ② 同城分支的 destCity 取 CITY_OF_PROVINCE[prov]，省份未识别时 prov='未知'、destCity='未知'。
  * 区域划分 classifyZone / provinceOf 是 core/pricing.js 的逻辑，与 rate-service PricingEngine
- * 同源；本服务按既有口径持本地副本（routing_hubs 为本服务独占表，直接读 TaskStore 种子）。
+ * 同源；本服务按既有口径持本地副本（routing_hubs 为本服务独占表，枢纽行由调用方从
+ * TaskStore 取库里 code 升序行传入，直接读库，不再持静态种子副本）。
  */
 public final class RoutingEngine {
 
@@ -59,18 +60,21 @@ public final class RoutingEngine {
             Map.entry("陕西", "西安"), Map.entry("湖北", "武汉"), Map.entry("湖南", "长沙"),
             Map.entry("山东", "济南"), Map.entry("福建", "福州"), Map.entry("安徽", "合肥"));
 
-    private static TaskStore.Hub pickHub(String type, String prov) {
-        for (TaskStore.Hub h : TaskStore.HUBS) {
-            if (!h.type().equals(type)) continue;
-            for (String cov : h.coverage().split(",")) {
+    private static RoutingHub pickHub(List<RoutingHub> hubs, String type, String prov) {
+        for (RoutingHub h : hubs) {
+            if (!h.getType().equals(type)) continue;
+            for (String cov : h.getCoverage().split(",")) {
                 if (cov.equals(prov)) return h;
             }
         }
         return null;
     }
 
-    /** planRoute：fromCity 固定 '杭州'（原版默认值，调用方均未传）。 */
-    public static Map<String, Object> planRoute(String destAddr, String product) {
+    /**
+     * planRoute：fromCity 固定 '杭州'（原版默认值，调用方均未传）。
+     * hubs 为库里 routing_hubs 的 code 升序行（TaskStore.hubs()），命中序与原版一致。
+     */
+    public static Map<String, Object> planRoute(String destAddr, String product, List<RoutingHub> hubs) {
         String dest = destAddr == null ? "" : destAddr;
         String prod = product == null ? "" : product;
         String fromCity = "杭州";
@@ -110,13 +114,13 @@ public final class RoutingEngine {
             rules.add("未指定产品，默认空运");
         }
 
-        TaskStore.Hub hub = pickHub(mode, prov);
+        RoutingHub hub = pickHub(hubs, mode, prov);
         if (hub == null) {
             String other = mode.equals("air") ? "land" : "air";
-            hub = pickHub(other, prov);
+            hub = pickHub(hubs, other, prov);
             if (hub != null) {
                 rules.add((mode.equals("air") ? "空运" : "陆运") + "枢纽不覆盖 " + prov
-                        + "，降级为" + (other.equals("air") ? "空运" : "陆运") + "枢纽 " + hub.code());
+                        + "，降级为" + (other.equals("air") ? "空运" : "陆运") + "枢纽 " + hub.getCode());
             }
         }
         if (hub == null) {
@@ -125,12 +129,12 @@ public final class RoutingEngine {
                     "待人工指定", null, null, null, rules);
         }
 
-        rules.add("命中枢纽 " + hub.code() + "（" + hub.name() + "，"
-                + (hub.type().equals("air") ? "空运" : "陆运") + "）");
+        rules.add("命中枢纽 " + hub.getCode() + "（" + hub.getName() + "，"
+                + (hub.getType().equals("air") ? "空运" : "陆运") + "）");
         // eta 按最初选定的 mode 计（原版口径，降级异类型枢纽时不改）
         long eta = (mode.equals("air") ? 10 : 36) + (zone.zone().equals("remote") ? 36 : 0);
         return route(zone, mode, mode.equals("air") ? "空运" : "陆运",
-                hub.name(), hub.code(), eta, hub.code() + "-" + destCity + "-段道", rules);
+                hub.getName(), hub.getCode(), eta, hub.getCode() + "-" + destCity + "-段道", rules);
     }
 
     private static Map<String, Object> route(Zone zone, String mode, String modeLabel,

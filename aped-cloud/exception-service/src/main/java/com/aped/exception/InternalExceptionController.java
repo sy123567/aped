@@ -41,7 +41,7 @@ public class InternalExceptionController {
     public ResponseEntity<?> listAll() {
         java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
         synchronized (store.lock) {
-            for (ExceptionStore.ExceptionRow r : store.exceptions) out.add(ExJson.exceptionJson(r));
+            for (ExceptionRecord r : store.listAll()) out.add(ExJson.exceptionJson(r));
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
@@ -53,32 +53,24 @@ public class InternalExceptionController {
     @PostMapping("/internal/exceptions")
     public ResponseEntity<?> create(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
-        ExceptionStore.ExceptionRow r = new ExceptionStore.ExceptionRow();
+        ExceptionRecord r;
         synchronized (store.lock) {
-            r.id = store.nextId();
-            r.waybillNo = asString(body.get("waybill_no"));
-            r.type = asString(body.get("type"));
-            r.photos = asString(body.get("photos"));
-            r.descText = asString(body.get("desc_text"));
-            r.status = "待处理";
-            r.createdAt = ExceptionStore.now();
-            r.closedAt = null;
-            r.severity = "中度";
-            store.exceptions.add(r);
+            r = store.create(asString(body.get("waybill_no")), asString(body.get("type")),
+                    asString(body.get("photos")), asString(body.get("desc_text")));
         }
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("id", r.id);
-        data.put("waybill_no", r.waybillNo);
-        data.put("type", r.type);
-        data.put("status", r.status);
-        data.put("created_at", r.createdAt);
+        data.put("id", r.getId());
+        data.put("waybill_no", r.getWaybillNo());
+        data.put("type", r.getType());
+        data.put("status", r.getStatus());
+        data.put("created_at", r.getCreatedAt());
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     @GetMapping("/internal/exceptions/{id}")
     public ResponseEntity<?> get(@PathVariable String id) {
         Long eid = ExJson.asLong(id);
-        ExceptionStore.ExceptionRow r = null;
+        ExceptionRecord r = null;
         if (eid != null) {
             synchronized (store.lock) {
                 r = store.byId(eid);
@@ -105,13 +97,14 @@ public class InternalExceptionController {
         Map<String, Object> body = b == null ? Map.of() : b;
         Long eid = ExJson.asLong(id);
         synchronized (store.lock) {
-            ExceptionStore.ExceptionRow r = eid == null ? null : store.byId(eid);
+            ExceptionRecord r = eid == null ? null : store.byId(eid);
             if (r == null) return fail("异常单不存在", HttpStatus.NOT_FOUND);
             String status = asString(body.get("status"));
-            if (status != null) r.status = status;
+            if (status != null) r.setStatus(status);
             String severity = asString(body.get("severity"));
-            if (severity != null) r.severity = severity;
-            if (body.containsKey("closed_at")) r.closedAt = asString(body.get("closed_at"));
+            if (severity != null) r.setSeverity(severity);
+            if (body.containsKey("closed_at")) r.setClosedAt(asString(body.get("closed_at")));
+            store.save(r);
             return ResponseEntity.ok(Map.of("ok", true, "data", ExJson.exceptionJson(r)));
         }
     }
@@ -119,15 +112,14 @@ public class InternalExceptionController {
     @PostMapping("/internal/events")
     public ResponseEntity<?> addEvent(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
-        ExceptionStore.EventRow e;
+        ExceptionEvent e;
         synchronized (store.lock) {
             e = store.addEvent(asString(body.get("waybill_no")),
-                    asString(body.get("node")), asString(body.get("desc_text")));
-            String orderNo = asString(body.get("order_no"));
-            if (orderNo != null) e.orderNo = orderNo;
+                    asString(body.get("node")), asString(body.get("desc_text")),
+                    asString(body.get("order_no")));
         }
         // 批次 6：同步转发 track-service（全量轨迹收口），best-effort 不影响理赔写链
-        events.publish(e.waybillNo, e.node, e.descText);
+        events.publish(e.getWaybillNo(), e.getNode(), e.getDescText());
         return ResponseEntity.ok(Map.of("ok", true, "data", ExJson.eventJson(e)));
     }
 

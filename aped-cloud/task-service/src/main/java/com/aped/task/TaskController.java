@@ -282,14 +282,14 @@ public class TaskController {
                                        HttpServletRequest req) {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         List<Map<String, Object>> out = new ArrayList<>();
-        for (TaskStore.Employee e : TaskStore.EMPLOYEES) {
-            if (role != null && !role.isEmpty() && !e.role().equals(role)) continue;
+        for (Employee e : store.employees()) {
+            if (role != null && !role.isEmpty() && !e.getRole().equals(role)) continue;
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", e.id());
-            m.put("code", e.code());
-            m.put("name", e.name());
-            m.put("role", e.role());
-            m.put("grid_code", e.gridCode());
+            m.put("id", e.getId());
+            m.put("code", e.getCode());
+            m.put("name", e.getName());
+            m.put("role", e.getRole());
+            m.put("grid_code", e.getGridCode());
             out.add(m);
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
@@ -301,14 +301,14 @@ public class TaskController {
     public ResponseEntity<?> courierLoads() {
         List<Map<String, Object>> out = new ArrayList<>();
         synchronized (store.lock) {
-            for (TaskStore.Employee e : TaskStore.EMPLOYEES) {
-                if (!"courier".equals(e.role())) continue;
+            for (Employee e : store.employees()) {
+                if (!"courier".equals(e.getRole())) continue;
                 Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", e.id());
-                m.put("code", e.code());
-                m.put("name", e.name());
-                m.put("grid_code", e.gridCode());
-                m.put("load", store.courierLoad(e.id()));
+                m.put("id", e.getId());
+                m.put("code", e.getCode());
+                m.put("name", e.getName());
+                m.put("grid_code", e.getGridCode());
+                m.put("load", store.courierLoad(e.getId()));
                 m.put("capacity", 20);
                 out.add(m);
             }
@@ -321,9 +321,9 @@ public class TaskController {
         String today = LocalDate.now().toString(); // 对应 date(assigned_at)=date('now','localtime')
         long n = 0;
         synchronized (store.lock) {
-            for (TaskStore.PickupTask t : store.pickupTasks) {
-                if (t.assignedAt != null && t.assignedAt.length() >= 10
-                        && t.assignedAt.substring(0, 10).equals(today)) {
+            for (PickupTask t : store.pickupTasks()) {
+                if (t.getAssignedAt() != null && t.getAssignedAt().length() >= 10
+                        && t.getAssignedAt().substring(0, 10).equals(today)) {
                     n++;
                 }
             }
@@ -337,30 +337,30 @@ public class TaskController {
     public ResponseEntity<?> pickupTasks(@RequestParam(value = "status", required = false) String status,
                                          HttpServletRequest req) {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
-        List<TaskStore.PickupTask> rows = new ArrayList<>();
+        List<PickupTask> rows = new ArrayList<>();
         synchronized (store.lock) {
-            for (TaskStore.PickupTask t : store.pickupTasks) {
-                if (status != null && !status.isEmpty() && !status.equals(t.status)) continue;
+            for (PickupTask t : store.pickupTasks()) {
+                if (status != null && !status.isEmpty() && !status.equals(t.getStatus())) continue;
                 rows.add(t);
             }
         }
-        rows.sort((a, b) -> Long.compare(b.id, a.id)); // ORDER BY t.id DESC
+        rows.sort((a, b) -> Long.compare(b.getId(), a.getId())); // ORDER BY t.id DESC
         Map<Long, Map<String, Object>> orderCache = new HashMap<>();
         List<Map<String, Object>> out = new ArrayList<>();
         try {
-            for (TaskStore.PickupTask t : rows) {
-                Map<String, Object> o = orderCache.computeIfAbsent(t.orderId, this::fetchOrder);
+            for (PickupTask t : rows) {
+                Map<String, Object> o = orderCache.computeIfAbsent(t.getOrderId(), this::fetchOrder);
                 if (o == null) continue; // 原版 INNER JOIN orders：订单不存在则行不出现
-                TaskStore.Employee e = TaskStore.employeeById(t.courierId);
+                Employee e = store.employeeById(t.getCourierId());
                 Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", t.id);
+                m.put("id", t.getId());
                 m.put("order_no", o.get("order_no"));
-                m.put("status", t.status);
-                m.put("assigned_at", t.assignedAt);
-                m.put("accepted_at", t.acceptedAt);
-                m.put("rollback_reason", t.rollbackReason);
-                m.put("courier", e == null ? null : e.name());
-                m.put("grid_code", e == null ? null : e.gridCode());
+                m.put("status", t.getStatus());
+                m.put("assigned_at", t.getAssignedAt());
+                m.put("accepted_at", t.getAcceptedAt());
+                m.put("rollback_reason", t.getRollbackReason());
+                m.put("courier", e == null ? null : e.getName());
+                m.put("grid_code", e == null ? null : e.getGridCode());
                 m.put("sender", o.get("sender"));
                 m.put("recv_addr", o.get("recv_addr"));
                 m.put("slot", o.get("slot"));
@@ -426,13 +426,12 @@ public class TaskController {
                 }
                 long courierId = ((Number) c.get("id")).longValue();
                 synchronized (store.lock) {
-                    TaskStore.PickupTask t = new TaskStore.PickupTask();
-                    t.id = store.nextPickupId();
-                    t.orderId = oid;
-                    t.courierId = courierId;
-                    t.status = "待接单";
-                    t.assignedAt = TaskStore.now();
-                    store.pickupTasks.add(t);
+                    PickupTask t = new PickupTask();
+                    t.setOrderId(oid);
+                    t.setCourierId(courierId);
+                    t.setStatus("待接单");
+                    t.setAssignedAt(TaskStore.now());
+                    store.savePickup(t);
                 }
                 setOrderStatus(oid, "待揽收");
                 Map<String, Object> a = new LinkedHashMap<>();
@@ -473,11 +472,12 @@ public class TaskController {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         Long id = b == null ? null : asLongId(b.get("id"));
         synchronized (store.lock) {
-            TaskStore.PickupTask t = id == null ? null : store.pickupById(id);
+            PickupTask t = id == null ? null : store.pickupById(id);
             if (t == null) return fail("任务不存在", HttpStatus.NOT_FOUND);
-            if (!"待接单".equals(t.status)) return fail("任务状态为「" + t.status + "」，不能接单", HttpStatus.BAD_REQUEST);
-            t.status = "已接单";
-            t.acceptedAt = TaskStore.now();
+            if (!"待接单".equals(t.getStatus())) return fail("任务状态为「" + t.getStatus() + "」，不能接单", HttpStatus.BAD_REQUEST);
+            t.setStatus("已接单");
+            t.setAcceptedAt(TaskStore.now());
+            store.savePickup(t);
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", Map.of()));
     }
@@ -488,27 +488,28 @@ public class TaskController {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         Map<String, Object> body = b == null ? Map.of() : b;
         Long id = asLongId(body.get("id"));
-        TaskStore.PickupTask t;
+        PickupTask t;
         synchronized (store.lock) {
             t = id == null ? null : store.pickupById(id);
         }
         if (t == null) return fail("任务不存在", HttpStatus.NOT_FOUND);
         Map<String, Object> o;
         try {
-            o = fetchOrder(t.orderId);
+            o = fetchOrder(t.getOrderId());
         } catch (Down d) {
             return degraded(d.service);
         }
         if (o == null) return fail("任务不存在", HttpStatus.NOT_FOUND); // 原版 JOIN 无行同 404
-        if (!"待接单".equals(t.status)) return fail("任务状态为「" + t.status + "」，不能回滚", HttpStatus.BAD_REQUEST);
+        if (!"待接单".equals(t.getStatus())) return fail("任务状态为「" + t.getStatus() + "」，不能回滚", HttpStatus.BAD_REQUEST);
         String reason = asString(body.get("reason"));
         if (reason == null) reason = "超时未接单";
         synchronized (store.lock) {
-            t.status = "已回滚";
-            t.rollbackReason = reason;
+            t.setStatus("已回滚");
+            t.setRollbackReason(reason);
+            store.savePickup(t);
         }
         try {
-            setOrderStatus(t.orderId, "待派单");
+            setOrderStatus(t.getOrderId(), "待派单");
         } catch (Down d) {
             return degraded(d.service);
         }
@@ -527,28 +528,28 @@ public class TaskController {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         Map<String, Object> body = b == null ? Map.of() : b;
         Long taskId = asLongId(body.get("task_id"));
-        TaskStore.PickupTask task;
+        PickupTask task;
         synchronized (store.lock) {
             task = taskId == null ? null : store.pickupById(taskId);
         }
         if (task == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
-        if ("已揽收".equals(task.status)) return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
-        if (!"已接单".equals(task.status) && !"待接单".equals(task.status)) {
-            return fail("任务状态为「" + task.status + "」，不能揽收", HttpStatus.BAD_REQUEST);
+        if ("已揽收".equals(task.getStatus())) return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
+        if (!"已接单".equals(task.getStatus()) && !"待接单".equals(task.getStatus())) {
+            return fail("任务状态为「" + task.getStatus() + "」，不能揽收", HttpStatus.BAD_REQUEST);
         }
         double weight = jsNumber(body.get("weight"));
         if (!(weight > 0) || weight > 1000) return fail("重量须在 0.01~1000kg", HttpStatus.BAD_REQUEST);
 
         Map<String, Object> order;
         try {
-            order = fetchOrder(task.orderId);
+            order = fetchOrder(task.getOrderId());
         } catch (Down d) {
             return degraded(d.service);
         }
         if (order == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
 
         Map<String, Object> wbReq = new LinkedHashMap<>();
-        wbReq.put("orderId", task.orderId);
+        wbReq.put("orderId", task.getOrderId());
         wbReq.put("customerId", order.get("customer_id"));
         wbReq.put("destAddr", order.get("recv_addr"));
         wbReq.put("orderNo", order.get("order_no"));
@@ -585,10 +586,11 @@ public class TaskController {
         }
 
         synchronized (store.lock) {
-            task.status = "已揽收";
+            task.setStatus("已揽收");
+            store.savePickup(task);
         }
         try {
-            setOrderStatus(task.orderId, "已揽收");
+            setOrderStatus(task.getOrderId(), "已揽收");
         } catch (Down d) {
             return degraded(d.service);
         }
@@ -618,30 +620,30 @@ public class TaskController {
     public ResponseEntity<?> transitList(@RequestParam(value = "waybill_no", required = false) String waybillNo,
                                          HttpServletRequest req) {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
-        List<TaskStore.TransitLog> rows = new ArrayList<>();
+        List<TransitLog> rows = new ArrayList<>();
         synchronized (store.lock) {
-            for (TaskStore.TransitLog t : store.transitLogs) {
-                if (waybillNo != null && !waybillNo.isEmpty() && !waybillNo.equals(t.waybillNo)) continue;
+            for (TransitLog t : store.transitLogs()) {
+                if (waybillNo != null && !waybillNo.isEmpty() && !waybillNo.equals(t.getWaybillNo())) continue;
                 rows.add(t);
             }
         }
-        rows.sort((a, b) -> Long.compare(b.id, a.id)); // ORDER BY t.id DESC
+        rows.sort((a, b) -> Long.compare(b.getId(), a.getId())); // ORDER BY t.id DESC
         Map<String, Map<String, Object>> wbCache = new HashMap<>();
         List<Map<String, Object>> out = new ArrayList<>();
         try {
-            for (TaskStore.TransitLog t : rows) {
-                Map<String, Object> w = wbCache.computeIfAbsent(t.waybillNo, this::fetchWaybill);
-                TaskStore.Employee e = TaskStore.employeeById(t.operatorId);
+            for (TransitLog t : rows) {
+                Map<String, Object> w = wbCache.computeIfAbsent(t.getWaybillNo(), this::fetchWaybill);
+                Employee e = store.employeeById(t.getOperatorId());
                 Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", t.id);
-                m.put("waybill_no", t.waybillNo);
-                m.put("node", t.node);
-                m.put("next_hop", t.nextHop);
-                m.put("flight", t.flight);
-                m.put("operator_id", t.operatorId);
-                m.put("security", t.security);
-                m.put("created_at", t.createdAt);
-                m.put("operator", e == null ? null : e.name());
+                m.put("id", t.getId());
+                m.put("waybill_no", t.getWaybillNo());
+                m.put("node", t.getNode());
+                m.put("next_hop", t.getNextHop());
+                m.put("flight", t.getFlight());
+                m.put("operator_id", t.getOperatorId());
+                m.put("security", t.getSecurity());
+                m.put("created_at", t.getCreatedAt());
+                m.put("operator", e == null ? null : e.getName());
                 m.put("waybill_status", w == null ? null : w.get("status"));
                 m.put("product", w == null ? null : w.get("product"));
                 out.add(m);
@@ -668,7 +670,7 @@ public class TaskController {
         data.put("waybill_no", w.get("waybill_no"));
         data.put("product", w.get("product"));
         data.put("dest_addr", w.get("recv_addr"));
-        data.putAll(RoutingEngine.planRoute(asString(w.get("recv_addr")), asString(w.get("product"))));
+        data.putAll(RoutingEngine.planRoute(asString(w.get("recv_addr")), asString(w.get("product")), store.hubs()));
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
@@ -709,7 +711,7 @@ public class TaskController {
             return fail("运单状态为「" + wStatus + "」，不能做分拣中转登记", HttpStatus.BAD_REQUEST);
         }
 
-        Map<String, Object> route = RoutingEngine.planRoute(asString(w.get("recv_addr")), asString(w.get("product")));
+        Map<String, Object> route = RoutingEngine.planRoute(asString(w.get("recv_addr")), asString(w.get("product")), store.hubs());
         Object nextHopRaw = body.get("next_hop");
         String hop = truthy(nextHopRaw) ? String.valueOf(nextHopRaw) : asString(route.get("next_hop"));
 
@@ -724,28 +726,27 @@ public class TaskController {
                 return degraded(d.service);
             }
         }
-        TaskStore.TransitLog log = new TaskStore.TransitLog();
+        TransitLog log = new TransitLog();
         synchronized (store.lock) {
-            log.id = store.nextTransitId();
-            log.waybillNo = waybillNo;
-            log.node = node;
-            log.nextHop = hop == null ? "" : hop;
-            log.flight = flight == null ? "" : flight;
-            log.operatorId = asLongId(body.get("operator_id"));
-            log.security = truthy(body.get("security")) ? 1 : 0;
-            log.createdAt = TaskStore.now();
-            store.transitLogs.add(log);
+            log.setWaybillNo(waybillNo);
+            log.setNode(node);
+            log.setNextHop(hop == null ? "" : hop);
+            log.setFlight(flight == null ? "" : flight);
+            log.setOperatorId(asLongId(body.get("operator_id")));
+            log.setSecurity(truthy(body.get("security")) ? 1 : 0);
+            log.setCreatedAt(TaskStore.now());
+            store.saveTransit(log);
         }
         Object eta = route.get("eta_hours");
         writeEvent(waybillNo, node,
                 "分拣中转登记，下一跳：" + (hop == null || hop.isEmpty() ? "—" : hop)
                         + (flight != null && !flight.isEmpty() ? "，航班 " + flight : "")
-                        + (log.security == 1 ? "，已过安检" : "")
+                        + (log.getSecurity() == 1 ? "，已过安检" : "")
                         + "（算法路由：" + route.get("mode_label") + "｜" + route.get("zone_label")
                         + "｜ETA " + (eta == null ? "—" : jsFmt(eta)) + "h）",
                 null);
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("id", log.id);
+        data.put("id", log.getId());
         data.put("next_hop", hop);
         data.put("route", route);
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
@@ -756,28 +757,28 @@ public class TaskController {
     @GetMapping("/delivery/tasks")
     public ResponseEntity<?> deliveryTasks(HttpServletRequest req) {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
-        List<TaskStore.DeliveryTask> rows = new ArrayList<>();
+        List<DeliveryTask> rows = new ArrayList<>();
         synchronized (store.lock) {
-            rows.addAll(store.deliveryTasks);
+            rows.addAll(store.deliveryTasks());
         }
-        rows.sort((a, b) -> Long.compare(b.id, a.id)); // ORDER BY d.id DESC
+        rows.sort((a, b) -> Long.compare(b.getId(), a.getId())); // ORDER BY d.id DESC
         Map<String, Map<String, Object>> wbCache = new HashMap<>();
         List<Map<String, Object>> out = new ArrayList<>();
         try {
-            for (TaskStore.DeliveryTask t : rows) {
-                Map<String, Object> w = wbCache.computeIfAbsent(t.waybillNo, this::fetchWaybill);
-                TaskStore.Employee e = TaskStore.employeeById(t.courierId);
+            for (DeliveryTask t : rows) {
+                Map<String, Object> w = wbCache.computeIfAbsent(t.getWaybillNo(), this::fetchWaybill);
+                Employee e = store.employeeById(t.getCourierId());
                 Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", t.id);
-                m.put("waybill_no", t.waybillNo);
-                m.put("courier_id", t.courierId);
-                m.put("receiver", t.receiver);
-                m.put("addr", t.addr);
-                m.put("status", t.status);
-                m.put("signer", t.signer);
-                m.put("sign_way", t.signWay);
-                m.put("signed_at", t.signedAt);
-                m.put("courier", e == null ? null : e.name());
+                m.put("id", t.getId());
+                m.put("waybill_no", t.getWaybillNo());
+                m.put("courier_id", t.getCourierId());
+                m.put("receiver", t.getReceiver());
+                m.put("addr", t.getAddr());
+                m.put("status", t.getStatus());
+                m.put("signer", t.getSigner());
+                m.put("sign_way", t.getSignWay());
+                m.put("signed_at", t.getSignedAt());
+                m.put("courier", e == null ? null : e.getName());
                 m.put("promise_time", w == null ? null : w.get("promise_time"));
                 m.put("product", w == null ? null : w.get("product"));
                 out.add(m);
@@ -849,14 +850,13 @@ public class TaskController {
                     continue;
                 }
                 synchronized (store.lock) {
-                    TaskStore.DeliveryTask t = new TaskStore.DeliveryTask();
-                    t.id = store.nextDeliveryId();
-                    t.waybillNo = no;
-                    t.courierId = ((Number) c.get("id")).longValue();
-                    t.receiver = asString(w.get("recv_name")) == null ? "" : asString(w.get("recv_name"));
-                    t.addr = asString(w.get("recv_addr")) == null ? "" : asString(w.get("recv_addr"));
-                    t.status = "待派送";
-                    store.deliveryTasks.add(t);
+                    DeliveryTask t = new DeliveryTask();
+                    t.setWaybillNo(no);
+                    t.setCourierId(((Number) c.get("id")).longValue());
+                    t.setReceiver(asString(w.get("recv_name")) == null ? "" : asString(w.get("recv_name")));
+                    t.setAddr(asString(w.get("recv_addr")) == null ? "" : asString(w.get("recv_addr")));
+                    t.setStatus("待派送");
+                    store.saveDelivery(t);
                 }
                 // 转运中 → 派送中 在 WB_FLOW 内恒合法（状态刚校验过），失败按业务错误透传
                 setWaybillStatus(no, Map.of("to", "派送中"));
@@ -888,14 +888,14 @@ public class TaskController {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         Map<String, Object> body = b == null ? Map.of() : b;
         Long id = asLongId(body.get("id"));
-        TaskStore.DeliveryTask t;
+        DeliveryTask t;
         synchronized (store.lock) {
             t = id == null ? null : store.deliveryById(id);
         }
         if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
-        if ("已签收".equals(t.status)) return fail("该任务已签收", HttpStatus.BAD_REQUEST);
-        if (!"待派送".equals(t.status) && !"派送中".equals(t.status)) {
-            return fail("任务状态为「" + t.status + "」，不能签收", HttpStatus.BAD_REQUEST);
+        if ("已签收".equals(t.getStatus())) return fail("该任务已签收", HttpStatus.BAD_REQUEST);
+        if (!"待派送".equals(t.getStatus()) && !"派送中".equals(t.getStatus())) {
+            return fail("任务状态为「" + t.getStatus() + "」，不能签收", HttpStatus.BAD_REQUEST);
         }
         String signer = asString(body.get("signer"));
         if (signer == null || signer.isEmpty()) return fail("请填写签收人", HttpStatus.BAD_REQUEST);
@@ -909,31 +909,32 @@ public class TaskController {
             Map<String, Object> st = new LinkedHashMap<>();
             st.put("to", "已签收");
             st.put("signed_at", signedAt);
-            setWaybillStatus(t.waybillNo, st);
+            setWaybillStatus(t.getWaybillNo(), st);
         } catch (BizDown bd) {
             return fail(bd.getMessage(), bd.status);
         } catch (Down d) {
             return degraded(d.service);
         }
         synchronized (store.lock) {
-            t.status = "已签收";
-            t.signer = signer;
-            t.signWay = signWay;
-            t.signedAt = signedAt;
+            t.setStatus("已签收");
+            t.setSigner(signer);
+            t.setSignWay(signWay);
+            t.setSignedAt(signedAt);
+            store.saveDelivery(t);
         }
         // 轨迹「收件地址」：原版在签收事务内按 promise_time 判超时标注（取运单失败则不标注）
         String late = "";
         try {
-            Map<String, Object> w = fetchWaybill(t.waybillNo);
+            Map<String, Object> w = fetchWaybill(t.getWaybillNo());
             Object pt = w == null ? null : w.get("promise_time");
             if (pt != null && signedAt.compareTo(String.valueOf(pt)) > 0) late = "（超承诺时效）";
         } catch (Down ignored) {
             // 只读拼装降级：不标注
         }
-        writeEvent(t.waybillNo, "收件地址",
+        writeEvent(t.getWaybillNo(), "收件地址",
                 "快件已签收，签收人：" + signer + "（" + signWay + "）" + late, null);
-        writeNotify("waybill_signed", t.waybillNo,
-                "运单 " + t.waybillNo + " 已签收，签收人：" + signer, null);
+        writeNotify("waybill_signed", t.getWaybillNo(),
+                "运单 " + t.getWaybillNo() + " 已签收，签收人：" + signer, null);
         return ResponseEntity.ok(Map.of("ok", true, "data", Map.of()));
     }
 
@@ -943,13 +944,13 @@ public class TaskController {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         Map<String, Object> body = b == null ? Map.of() : b;
         Long id = asLongId(body.get("id"));
-        TaskStore.DeliveryTask t;
+        DeliveryTask t;
         synchronized (store.lock) {
             t = id == null ? null : store.deliveryById(id);
         }
         if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
-        if ("已签收".equals(t.status) || "派送异常".equals(t.status)) {
-            return fail("任务状态为「" + t.status + "」，不能再登记派送异常", HttpStatus.BAD_REQUEST);
+        if ("已签收".equals(t.getStatus()) || "派送异常".equals(t.getStatus())) {
+            return fail("任务状态为「" + t.getStatus() + "」，不能再登记派送异常", HttpStatus.BAD_REQUEST);
         }
         String type = asString(body.get("type"));
         if (type == null) type = "拒收";
@@ -960,11 +961,12 @@ public class TaskController {
         String desc = rawDesc == null ? "派送异常登记" : rawDesc;
 
         synchronized (store.lock) {
-            t.status = "派送异常";
+            t.setStatus("派送异常");
+            store.saveDelivery(t);
         }
         try {
             Map<String, Object> ex = new LinkedHashMap<>();
-            ex.put("waybill_no", t.waybillNo);
+            ex.put("waybill_no", t.getWaybillNo());
             ex.put("type", type);
             ex.put("desc_text", desc);
             Map<String, Object> resp = exceptionClient.create(ex);
@@ -975,14 +977,14 @@ public class TaskController {
             return degraded("异常服务");
         }
         try {
-            setWaybillStatus(t.waybillNo, Map.of("to", "异常"));
+            setWaybillStatus(t.getWaybillNo(), Map.of("to", "异常"));
         } catch (BizDown bd) {
             return fail(bd.getMessage(), bd.status);
         } catch (Down d) {
             return degraded(d.service);
         }
         // 轨迹「派送异常」：原版只在请求带 desc 时才拼描述（与异常记录的缺省文案口径不同）
-        writeEvent(t.waybillNo, "派送异常",
+        writeEvent(t.getWaybillNo(), "派送异常",
                 "类型：" + type + (rawDesc != null && !rawDesc.isEmpty() ? "，" + rawDesc : ""), null);
         return ResponseEntity.ok(Map.of("ok", true, "data", Map.of()));
     }

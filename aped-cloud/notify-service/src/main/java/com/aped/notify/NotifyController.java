@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.RestController;
  *                                 Feign 调用、失败不阻断主流程，容错在调用方）。
  * - GET  /notifications           通知列表（登录可见，可按关联单号过滤），新通知在前。
  * - POST /notifications/{id}/read 标记已读。
+ * 接口与返回形态与内存版一致（落库版，2026-12-08）。
  */
 @RestController
 public class NotifyController {
@@ -34,32 +35,23 @@ public class NotifyController {
         return ResponseEntity.status(status).body(Map.of("ok", false, "error", msg));
     }
 
-    private static Map<String, Object> noticeJson(NotifyStore.Notice n) {
+    private static Map<String, Object> noticeJson(Notice n) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("id", n.id);
-        m.put("type", n.type);
-        m.put("ref_no", n.refNo);
-        m.put("content", n.content);
-        m.put("recipient", n.recipient);
-        m.put("created_at", n.createdAt);
-        m.put("read", n.read);
+        m.put("id", n.getId());
+        m.put("type", n.getType());
+        m.put("ref_no", n.getRefNo());
+        m.put("content", n.getContent());
+        m.put("recipient", n.getRecipient());
+        m.put("created_at", n.getCreatedAt());
+        m.put("read", n.isRead());
         return m;
     }
 
     @PostMapping("/internal/notifications")
     public ResponseEntity<?> create(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
-        NotifyStore.Notice n = new NotifyStore.Notice();
-        synchronized (store.lock) {
-            n.id = store.nextId();
-            n.type = asString(body.get("type"));
-            n.refNo = asString(body.get("ref_no"));
-            n.content = asString(body.get("content"));
-            n.recipient = asString(body.get("recipient"));
-            n.createdAt = NotifyStore.now();
-            n.read = false;
-            store.notices.add(n);
-        }
+        Notice n = store.create(asString(body.get("type")), asString(body.get("ref_no")),
+                asString(body.get("content")), asString(body.get("recipient")));
         return ResponseEntity.ok(Map.of("ok", true, "data", noticeJson(n)));
     }
 
@@ -69,13 +61,8 @@ public class NotifyController {
         String role = req.getHeader("X-User-Role");
         if (role == null || role.isBlank()) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            List<NotifyStore.Notice> copy = new ArrayList<>(store.notices);
-            copy.sort((a, b) -> Long.compare(b.id, a.id)); // 新通知在前
-            for (NotifyStore.Notice n : copy) {
-                if (refNo != null && !refNo.isEmpty() && !refNo.equals(n.refNo)) continue;
-                out.add(noticeJson(n));
-            }
+        for (Notice n : store.list(refNo)) {
+            out.add(noticeJson(n));
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
@@ -84,12 +71,9 @@ public class NotifyController {
     public ResponseEntity<?> markRead(@PathVariable long id, HttpServletRequest req) {
         String role = req.getHeader("X-User-Role");
         if (role == null || role.isBlank()) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
-        synchronized (store.lock) {
-            NotifyStore.Notice n = store.byId(id);
-            if (n == null) return fail("通知不存在", HttpStatus.NOT_FOUND);
-            n.read = true;
-            return ResponseEntity.ok(Map.of("ok", true, "data", noticeJson(n)));
-        }
+        Notice n = store.markRead(id);
+        if (n == null) return fail("通知不存在", HttpStatus.NOT_FOUND);
+        return ResponseEntity.ok(Map.of("ok", true, "data", noticeJson(n)));
     }
 
     private static String asString(Object o) {
