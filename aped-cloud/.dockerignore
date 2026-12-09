@@ -3,3 +3,8 @@ logs/
 data/
 .git
 *.log
+# 构建上下文不需要的东西（Dockerfile 用 COPY . .，靠这里把上下文压小）：
+perf/            # 原始压测数据（4 个 results.jtl 约 45MB），镜像构建用不到
+docs/            # 文档，镜像构建用不到
+tools/           # 本机辅助脚本（maven-relay 等），镜像构建用不到
+e2e-gateway.js   # 端到端断言脚本，在宿主机上跑，不进镜像

@@ -1,0 +1,49 @@
+== auth-service-gc.log ==
+  GC 事件行数: 27  暂停次数: 2
+  暂停 ms: 平均 89.59  最大 173.74  P50 173.74  P90 173.74  P99 173.74  总停顿 179 ms
+  GC 后堆占用: 首 46 MB  末 47 MB  变化 +1 MB
+  暂停明细: logs/gc/auth-service-gc.log.pauses.csv
+== billing-service-gc.log ==
+  GC 事件行数: 7  暂停次数: 1
+  暂停 ms: 平均 24.90  最大 24.90  P50 24.90  P90 24.90  P99 24.90  总停顿 25 ms
+  GC 后堆占用: 首 49 MB  末 49 MB  变化 +0 MB
+  暂停明细: logs/gc/billing-service-gc.log.pauses.csv
+== customer-service-gc.log ==
+  GC 事件行数: 2  暂停次数: 0
+  暂停 ms: 平均 0.00  最大 0.00  P50 0.00  P90 0.00  P99 0.00  总停顿 0 ms
+  暂停明细: logs/gc/customer-service-gc.log.pauses.csv
+== dispatch-service-gc.log ==
+  GC 事件行数: 2  暂停次数: 1
+  暂停 ms: 平均 11.48  最大 11.48  P50 11.48  P90 11.48  P99 11.48  总停顿 11 ms
+  GC 后堆占用: 首 42 MB  末 42 MB  变化 +0 MB
+  暂停明细: logs/gc/dispatch-service-gc.log.pauses.csv
+== eureka-server-gc.log ==
+  GC 事件行数: 27  暂停次数: 2
+  暂停 ms: 平均 181.34  最大 277.69  P50 277.69  P90 277.69  P99 277.69  总停顿 363 ms
+  GC 后堆占用: 首 39 MB  末 38 MB  变化 -1 MB
+  暂停明细: logs/gc/eureka-server-gc.log.pauses.csv
+== gateway-service-gc.log ==
+  GC 事件行数: 3234  暂停次数: 231
+  暂停 ms: 平均 35.29  最大 104.76  P50 13.84  P90 79.44  P99 99.16  总停顿 8153 ms
+  GC 后堆占用: 首 32 MB  末 35 MB  变化 +3 MB
+  暂停明细: logs/gc/gateway-service-gc.log.pauses.csv
+== notify-service-gc.log ==
+  GC 事件行数: 339  暂停次数: 25
+  暂停 ms: 平均 82.48  最大 272.51  P50 85.73  P90 192.37  P99 272.51  总停顿 2062 ms
+  GC 后堆占用: 首 39 MB  末 36 MB  变化 -3 MB
+  暂停明细: logs/gc/notify-service-gc.log.pauses.csv
+== order-service-gc.log ==
+  GC 事件行数: 3961  暂停次数: 285
+  暂停 ms: 平均 23.36  最大 181.60  P50 9.77  P90 73.16  P99 118.87  总停顿 6658 ms
+  GC 后堆占用: 首 48 MB  末 48 MB  变化 +0 MB
+  暂停明细: logs/gc/order-service-gc.log.pauses.csv
+== rate-service-gc.log ==
+  GC 事件行数: 4110  暂停次数: 320
+  暂停 ms: 平均 37.08  最大 182.53  P50 12.02  P90 94.22  P99 175.63  总停顿 11864 ms
+  GC 后堆占用: 首 36 MB  末 36 MB  变化 +0 MB
+  暂停明细: logs/gc/rate-service-gc.log.pauses.csv
+== task-service-gc.log ==
+  GC 事件行数: 50  暂停次数: 4
+  暂停 ms: 平均 45.07  最大 163.00  P50 8.84  P90 163.00  P99 163.00  总停顿 180 ms
+  GC 后堆占用: 首 44 MB  末 49 MB  变化 +5 MB
+  暂停明细: logs/gc/task-service-gc.log.pauses.csv
