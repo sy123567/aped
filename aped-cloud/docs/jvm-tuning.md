@@ -190,7 +190,7 @@ if (order == null) return fail("下单繁忙，请稍后重试", HttpStatus.SERV
 5. **GC 调优无定论**（§2.3）：三轮冷启动对比不能分离 GC 参数的效果；预热后的 soak 成绩最好，
    但缺少“预热后的基线配置”作对照。方法论缺口已记入 §6。
 6. **修锁第一版重试不足**：5 次无退避重试在 30 并发下 13/30 失败（§4.2），改 20 次 + 随机退避后通过。
-8. **Docker 未验证**：同 PR #1，沙箱内核拦容器启动，`docker compose` 未实际跑过；本 PR 不含 Docker 改动。
+8. **Docker 修复（2026-12-09，宋研 Windows 实测后补）**：`Dockerfile` 原先只拷父 pom + 当前模块，父 pom 的 `<modules>` 列了全部 14 个模块，构建报子模块不存在；改成 `COPY . .`（`.dockerignore` 排除 target/、logs/、perf/ 等），宋研本地验证 17 个容器全 healthy、e2e 44/44、登出旧 token 401、down/up 后数据仍在。容器数统一为 17（README 与 compose 注释原先写 18 是错的）；宿主机 MySQL 端口改成 `${MYSQL_PORT:-3306}:3306` 可配置。沙箱内核仍拦容器启动，`docker compose up -d --build` 在本机仍跑不起来，须在真机或 CI 上再跑一次。
 
 ## 6. 未修的已知缺口
 

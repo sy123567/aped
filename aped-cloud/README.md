@@ -55,11 +55,11 @@ bash stop-all.sh
 
 ## Docker 一键部署（2026-12-08）
 
-不用本地装 JDK/Maven/MySQL/Redis，一条命令拉起全部 18 个容器：MySQL 8.0（12 个业务库，首次启动自动建库建账号，见 `docker/mysql/init.sql`）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 http://localhost:15672，账号 aped/aped123；目前没有服务向它发消息，先把中间件位子占好，供后续消息接入）+ Eureka + 网关 + 12 个微服务。
+不用本地装 JDK/Maven/MySQL/Redis，一条命令拉起全部 17 个容器：MySQL 8.0（12 个业务库，首次启动自动建库建账号，见 `docker/mysql/init.sql`）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 http://localhost:15672，账号 aped/aped123；目前没有服务向它发消息，先把中间件位子占好，供后续消息接入）+ Eureka + 网关 + 12 个微服务。
 
 ```bash
 cd aped-cloud
-docker compose up --build -d     # 首次构建镜像并启动全部 18 个容器
+docker compose up --build -d     # 首次构建镜像并启动全部 17 个容器
 docker compose ps                # 各容器都要 healthy / running
 # 等网关健康检查返回 5 个业务域（约 2–4 分钟，JVM 冷启动慢）：
 curl -s http://localhost:8080/api/health
@@ -71,9 +71,10 @@ docker compose down -v           # 连数据卷一起删（恢复全新状态，
 ```
 
 - 只起中间件、服务本地跑也行：`docker compose up -d mysql redis rabbitmq`，再 `bash start-all.sh`（start-all.sh 会先预检 3306 连不上就报错）。
-- 端口：网关 8080，Eureka 8761，各服务 8100–8111，MySQL 3306，Redis 6379，RabbitMQ 5672/15672。
+- 端口：网关 8080，Eureka 8761，各服务 8100–8111，MySQL 3306（宿主机端口可用 `MYSQL_PORT` 改，如本机 3306 被占用时 `MYSQL_PORT=3307 docker compose up -d`；容器内仍是 3306），Redis 6379，RabbitMQ 5672/15672。
 - 账号：admin / 123456（其余角色账号与原版一致）。
-- 镜像构建：`Dockerfile` 多阶段构建（Maven 打包 + JRE 运行），用 BuildKit 缓存挂载共享 Maven 本地库；各服务用同一个 Dockerfile，只换 `--build-arg MODULE=<服务名>`。
+- 镜像构建：`Dockerfile` 多阶段构建（Maven 打包 + JRE 运行），用 BuildKit 缓存挂载共享 Maven 本地库；各服务用同一个 Dockerfile，只换 `--build-arg MODULE=<服务名>`。构建上下文必须用 `COPY . .`（父 pom 的 `<modules>` 列了全部 14 个模块，只拷父 pom + 当前模块会报子模块不存在、构建失败，2026-12-09 Windows 实测）；不需要的东西由 `.dockerignore` 排除（target/、logs/、perf/ 原始压测数据等）。
+- 鉴权与对账测试（不连 MySQL/Redis，Mockito 替身，见 `auth-service/src/test/.../AuthPasswordTest.java` 与 `claim-service/src/test/.../ClaimReconcilerScheduleTest.java`）：改密码后旧 token 立即失效（pwdv 校验）、新密码登录成功、旧密码登录失败、原密码错误/新密码过短被拒、退出登录后旧 token 进黑名单；定时对账 `scheduled()` 每轮跑完更新上轮汇总、`/internal/reconcile/run` 与 `/last` 两个内部接口返回一致。跑法：`mvn -pl auth-service,claim-service -am test -Dtest='AuthPasswordTest,ClaimReconcilerTest,ClaimReconcilerScheduleTest' -DfailIfNoTests=false`（既有 `ClaimReconcilerTest` 19 个用例覆盖对账决策全分支）。
 - 容器之间用服务名互相访问（mysql / redis / eureka），Eureka 注册地址与实例主机名由 compose 的环境变量覆盖，application.yml 里的 localhost 默认值只用于本地跑。
 
 ## 本机坑（实测，勿删）
