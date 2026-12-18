@@ -11,11 +11,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
@@ -30,9 +34,22 @@ import reactor.core.publisher.Mono;
  * 2) 命中计费/揽派/理赔前缀时按角色拦截（规则与角色表逐条照抄原版），越权 403，admin 恒通过；
  * 3) 校验通过后把身份写入 X-User-* 头供下游服务使用，并先剥除客户端自带的同名头防伪造。
  * JWT 为 HS256，密钥与 auth-service 一致；载荷格式见 auth-service 的 JwtCodec。
+ * 2026-12-08 起：签名验过之后，再查 Redis 黑名单与口令版本号（与 auth-service 的
+ * TokenRevocation 共用同一套键）：
+ * - 黑名单命中（已退出登录）→ 401；
+ * - Redis 里有 pwdv 且与 token 自带的不一致（已改密）→ 401；
+ * - Redis 读不到/不可用 → 放行（降级，与改动前行为一致），只记警告日志不断流。
  */
 @Component
 public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
+
+    private static final Logger log = LoggerFactory.getLogger(JwtAuthGlobalFilter.class);
+
+    /** 与 auth-service 的 TokenRevocation 保持一致的键前缀。 */
+    private static final String REVOKED_PREFIX = "aped:auth:revoked:";
+    private static final String PWDV_PREFIX = "aped:auth:pwdv:";
+
+    private final ReactiveStringRedisTemplate redis;
 
     // 照抄原版 server.js 的三组前缀与角色
     private static final List<String> BILLING_PATHS = List.of("/rates", "/pricing", "/billing");
@@ -47,8 +64,13 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     private final byte[] secret;
 
-    public JwtAuthGlobalFilter(@Value("${aped.jwt.secret}") String secret) {
+    public JwtAuthGlobalFilter(@Value("${aped.jwt.secret}") String secret,
+                               ObjectProvider<ReactiveStringRedisTemplate> redisProvider) {
         this.secret = secret.getBytes(StandardCharsets.UTF_8);
+        this.redis = redisProvider.getIfAvailable();
+        if (this.redis == null) {
+            log.warn("ReactiveStringRedisTemplate 未装配，网关黑名单/pwdv 校验关闭（降级为仅验签）");
+        }
     }
 
     @Override
@@ -159,18 +181,48 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         if (claims == null) {
             return deny(exchange, HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
         }
-        String role = claims.get("role");
-        List<String> roles = requiredRoles(path);
-        if (roles != null && !"admin".equals(role) && !roles.contains(role)) {
-            return deny(exchange, HttpStatus.FORBIDDEN, "当前角色（" + role + "）无此操作权限");
+        // Redis 黑名单 + pwdv 校验（2026-12-08）：黑名单命中或 pwdv 不一致都直接 401；
+        // Redis 不可用时放行（降级，与改动前行为一致），只记警告。
+        Mono<Boolean> revokedMono;
+        Mono<String> pwdvMono;
+        if (redis == null) {
+            revokedMono = Mono.just(false);
+            pwdvMono = Mono.just("");
+        } else {
+            revokedMono = redis.opsForValue().get(REVOKED_PREFIX + token)
+                    .map("1"::equals)
+                    .defaultIfEmpty(false)
+                    .onErrorResume(e -> {
+                        log.warn("Redis 黑名单校验失败，放行（降级）: {}", e.toString());
+                        return Mono.just(false);
+                    });
+            String uid = claims.get("uid");
+            pwdvMono = uid == null ? Mono.just("") : redis.opsForValue().get(PWDV_PREFIX + uid)
+                    .defaultIfEmpty("")
+                    .onErrorResume(e -> Mono.just(""));
         }
-        mutated.headers(h -> {
-            h.set("X-User-Id", claims.get("uid"));
-            h.set("X-User-Name", claims.get("sub"));
-            h.set("X-User-Role", role);
-            if (claims.get("cid") != null) h.set("X-User-Customer-Id", claims.get("cid"));
-            if (claims.get("eid") != null) h.set("X-User-Employee-Id", claims.get("eid"));
+        return Mono.zip(revokedMono, pwdvMono).flatMap(t -> {
+            if (t.getT1()) {
+                return deny(exchange, HttpStatus.UNAUTHORIZED, "登录已退出，请重新登录");
+            }
+            String redisPwdv = t.getT2();
+            String pwdvClaim = claims.get("pwdv");
+            if (!redisPwdv.isEmpty() && pwdvClaim != null && !redisPwdv.equals(pwdvClaim)) {
+                return deny(exchange, HttpStatus.UNAUTHORIZED, "密码已修改，请重新登录");
+            }
+            String role = claims.get("role");
+            List<String> roles = requiredRoles(path);
+            if (roles != null && !"admin".equals(role) && !roles.contains(role)) {
+                return deny(exchange, HttpStatus.FORBIDDEN, "当前角色（" + role + "）无此操作权限");
+            }
+            mutated.headers(h -> {
+                h.set("X-User-Id", claims.get("uid"));
+                h.set("X-User-Name", claims.get("sub"));
+                h.set("X-User-Role", role);
+                if (claims.get("cid") != null) h.set("X-User-Customer-Id", claims.get("cid"));
+                if (claims.get("eid") != null) h.set("X-User-Employee-Id", claims.get("eid"));
+            });
+            return chain.filter(exchange.mutate().request(mutated.build()).build());
         });
-        return chain.filter(exchange.mutate().request(mutated.build()).build());
     }
 }

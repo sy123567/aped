@@ -14,4 +14,5 @@ public interface BillingClient {
 
     @GetMapping("/internal/waybills/{no}")
     Map<String, Object> getWaybill(@PathVariable("no") String no);
+
 }

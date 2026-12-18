@@ -35,16 +35,19 @@ public class ReportController {
     private final ClaimClient claimClient;
     private final CustomerClient customerClient;
     private final OrderClient orderClient;
+    private final ReportStore reportStore;
 
     public ReportController(TaskClient taskClient, BillingClient billingClient,
                             ExceptionClient exceptionClient, ClaimClient claimClient,
-                            CustomerClient customerClient, OrderClient orderClient) {
+                            CustomerClient customerClient, OrderClient orderClient,
+                            ReportStore reportStore) {
         this.taskClient = taskClient;
         this.billingClient = billingClient;
         this.exceptionClient = exceptionClient;
         this.claimClient = claimClient;
         this.customerClient = customerClient;
         this.orderClient = orderClient;
+        this.reportStore = reportStore;
     }
 
     /* ---------------- 基础响应/身份/降级 ---------------- */
@@ -149,7 +152,7 @@ public class ReportController {
             if (raws == null) throw new Down("任务服务");
         } catch (Down d) { throw d; } catch (Exception e) { throw new Down("任务服务"); }
 
-        Map<String, Object> k = KpiEngine.computeKpi(raws);
+        Map<String, Object> k = KpiEngine.computeKpi(raws, reportStore.getWeights());
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> kRows = (List<Map<String, Object>>) k.get("rows");
         List<Map<String, Object>> rows = new ArrayList<>();

@@ -51,6 +51,30 @@ bash stop-all.sh
 - 调试入口保留：`GET http://localhost:8080/gw/<服务名>/ping`。
 - 账号与原版一致（admin/dispatch/courier/claims/finance/ops + 客户 zhangsan/lisi/wangwu，初始密码 123456）。
 - 冷启动慢：14 个 JVM 并发启动单个最长约 150–250 秒，start-all.sh 已含注册等待；启动后先看 `/api/health` 返回 5 个业务域再使用。
+- 数据存 MySQL（2026-12-08 起，不再是内存）：12 个业务服务各连一个库（aped_auth / aped_customer / aped_order / aped_rate / aped_billing / aped_dispatch / aped_task / aped_exception / aped_claim / aped_track / aped_report / aped_notify），重启不丢。本地跑之前先保证 MySQL 在 3306 上（见下方 Docker 一节只起 mysql+redis，或自己装 MySQL 后建库）；token 黑名单与 pwdv 放 Redis（6379）。
+
+## Docker 一键部署（2026-12-08）
+
+不用本地装 JDK/Maven/MySQL/Redis，一条命令拉起全部 18 个容器：MySQL 8.0（12 个业务库，首次启动自动建库建账号，见 `docker/mysql/init.sql`）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 http://localhost:15672，账号 aped/aped123；目前没有服务向它发消息，先把中间件位子占好，供后续消息接入）+ Eureka + 网关 + 12 个微服务。
+
+```bash
+cd aped-cloud
+docker compose up --build -d     # 首次构建镜像并启动全部 18 个容器
+docker compose ps                # 各容器都要 healthy / running
+# 等网关健康检查返回 5 个业务域（约 2–4 分钟，JVM 冷启动慢）：
+curl -s http://localhost:8080/api/health
+# 全流程断言（44 条，须在干净库上跑；先 docker compose down -v 清数据卷再 up）：
+node e2e-gateway.js
+docker compose logs -f gateway-service   # 看某个服务的日志
+docker compose down              # 停掉并删容器（数据卷保留，下次 up 数据还在）
+docker compose down -v           # 连数据卷一起删（恢复全新状态，慎用）
+```
+
+- 只起中间件、服务本地跑也行：`docker compose up -d mysql redis rabbitmq`，再 `bash start-all.sh`（start-all.sh 会先预检 3306 连不上就报错）。
+- 端口：网关 8080，Eureka 8761，各服务 8100–8111，MySQL 3306，Redis 6379，RabbitMQ 5672/15672。
+- 账号：admin / 123456（其余角色账号与原版一致）。
+- 镜像构建：`Dockerfile` 多阶段构建（Maven 打包 + JRE 运行），用 BuildKit 缓存挂载共享 Maven 本地库；各服务用同一个 Dockerfile，只换 `--build-arg MODULE=<服务名>`。
+- 容器之间用服务名互相访问（mysql / redis / eureka），Eureka 注册地址与实例主机名由 compose 的环境变量覆盖，application.yml 里的 localhost 默认值只用于本地跑。
 
 ## 本机坑（实测，勿删）
 

@@ -26,13 +26,13 @@ public class InternalClaimController {
 
     @GetMapping("/internal/claims")
     public ResponseEntity<?> list(@RequestParam(name = "exception_id", required = false) Long exceptionId) {
-        List<ClaimStore.ClaimRow> rows;
+        List<Claim> rows;
         synchronized (store.lock) {
-            rows = exceptionId == null ? new ArrayList<>(store.claims) : store.byException(exceptionId);
+            rows = exceptionId == null ? new ArrayList<>(store.all()) : store.byException(exceptionId);
         }
-        rows.sort((a, b) -> Long.compare(b.id, a.id));
+        rows.sort((a, b) -> Long.compare(b.getId(), a.getId()));
         List<Map<String, Object>> out = new ArrayList<>();
-        for (ClaimStore.ClaimRow c : rows) out.add(ClaimJson.claimJson(c));
+        for (Claim c : rows) out.add(ClaimJson.claimJson(c));
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
 }

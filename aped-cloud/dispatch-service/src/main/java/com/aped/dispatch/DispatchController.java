@@ -29,11 +29,14 @@ public class DispatchController {
     private final AssignEngine engine;
     private final TaskClient taskClient;
     private final OrderClient orderClient;
+    private final FlightStore flightStore;
 
-    public DispatchController(AssignEngine engine, TaskClient taskClient, OrderClient orderClient) {
+    public DispatchController(AssignEngine engine, TaskClient taskClient, OrderClient orderClient,
+                              FlightStore flightStore) {
         this.engine = engine;
         this.taskClient = taskClient;
         this.orderClient = orderClient;
+        this.flightStore = flightStore;
     }
 
     /* ---------------- 基础响应/身份 ---------------- */
@@ -98,28 +101,25 @@ public class DispatchController {
     public ResponseEntity<?> flights(HttpServletRequest req) {
         if (!loggedIn(req)) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         List<Map<String, Object>> out = new ArrayList<>();
-        List<DispatchStore.Flight> sorted = new ArrayList<>(DispatchStore.FLIGHTS);
-        sorted.sort((a, b) -> a.flightNo().compareTo(b.flightNo())); // ORDER BY flight_no
-        for (DispatchStore.Flight f : sorted) out.add(flightJson(f));
+        for (Flight f : flightStore.list()) out.add(flightJson(f));
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
 
-    private static Map<String, Object> flightJson(DispatchStore.Flight f) {
+    private static Map<String, Object> flightJson(Flight f) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("flight_no", f.flightNo());
-        m.put("dep", f.dep());
-        m.put("arr", f.arr());
-        m.put("etd", f.etd());
-        m.put("atd", f.atd());
+        m.put("flight_no", f.getFlightNo());
+        m.put("dep", f.getDep());
+        m.put("arr", f.getArr());
+        m.put("etd", f.getEtd());
+        m.put("atd", f.getAtd());
         return m;
     }
 
     @GetMapping("/internal/flights/{flightNo}")
     public ResponseEntity<?> internalFlight(@PathVariable String flightNo) {
-        for (DispatchStore.Flight f : DispatchStore.FLIGHTS) {
-            if (f.flightNo().equals(flightNo)) {
-                return ResponseEntity.ok(Map.of("ok", true, "data", flightJson(f)));
-            }
+        Flight f = flightStore.byNo(flightNo);
+        if (f != null) {
+            return ResponseEntity.ok(Map.of("ok", true, "data", flightJson(f)));
         }
         return fail("航班不存在", HttpStatus.NOT_FOUND);
     }

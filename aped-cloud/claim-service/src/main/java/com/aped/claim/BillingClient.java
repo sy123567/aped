@@ -2,6 +2,7 @@ package com.aped.claim;
 
 import java.util.Map;
 import org.springframework.cloud.openfeign.FeignClient;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -13,6 +14,9 @@ import org.springframework.web.bind.annotation.RequestBody;
  */
 @FeignClient(name = "billing-service")
 public interface BillingClient {
+
+    @GetMapping("/internal/waybills/{no}")
+    Map<String, Object> getWaybill(@PathVariable("no") String no);
 
     @PostMapping("/internal/waybills/{no}/status")
     Map<String, Object> setWaybillStatus(@PathVariable("no") String no, @RequestBody Map<String, Object> body);

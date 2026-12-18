@@ -8,6 +8,13 @@ source ~/workspace/tools/env.sh
 export JAVA_TOOL_OPTIONS="-Djava.net.preferIPv6Addresses=true -Xmx256m"
 mkdir -p logs
 
+# 0) MySQL 预检（2026-12-08 起 12 个业务服务都要连库）：3306 连不上直接报错，
+# 别等 14 个 JVM 逐个崩。只起中间件：bash docker compose up -d mysql redis（见 README 的 Docker 一节）。
+if ! (exec 3<>/dev/tcp/127.0.0.1/3306) 2>/dev/null; then
+  echo "MySQL 未启动（localhost:3306 连不上）。先拉起中间件：bash docker compose up -d mysql redis" >&2
+  exit 1
+fi
+
 start() {
   local mod="$1"
   (setsid nohup java -jar "$mod/target/$mod-1.0.0.jar" > "logs/$mod.log" 2>&1 &)

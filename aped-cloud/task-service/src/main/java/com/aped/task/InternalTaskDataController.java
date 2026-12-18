@@ -54,10 +54,11 @@ public class InternalTaskDataController {
         int rolled = 0;
         if (orderId != null) {
             synchronized (store.lock) {
-                for (TaskStore.PickupTask t : store.pickupTasks) {
-                    if (t.orderId == orderId && "待接单".equals(t.status)) {
-                        t.status = "已回滚";
-                        t.rollbackReason = reason;
+                for (PickupTask t : store.pickupTasks()) {
+                    if (t.getOrderId() == orderId && "待接单".equals(t.getStatus())) {
+                        t.setStatus("已回滚");
+                        t.setRollbackReason(reason);
+                        store.savePickup(t);
                         rolled++;
                     }
                 }
@@ -71,50 +72,50 @@ public class InternalTaskDataController {
     @GetMapping("/internal/kpi-rows")
     public ResponseEntity<?> kpiRows() {
         // 先快照任务行，避免持锁做 Feign 调用
-        List<TaskStore.PickupTask> pickups;
-        List<TaskStore.DeliveryTask> deliveries;
+        List<PickupTask> pickups;
+        List<DeliveryTask> deliveries;
         synchronized (store.lock) {
-            pickups = new ArrayList<>(store.pickupTasks);
-            deliveries = new ArrayList<>(store.deliveryTasks);
+            pickups = new ArrayList<>(store.pickupTasks());
+            deliveries = new ArrayList<>(store.deliveryTasks());
         }
         // 已签收派件任务涉及的运单行（promise_time/signed_at）经 billing 取，缓存复用
         Map<String, Map<String, Object>> wbCache = new HashMap<>();
         try {
-            for (TaskStore.DeliveryTask d : deliveries) {
-                if (!"已签收".equals(d.status)) continue;
-                if (!wbCache.containsKey(d.waybillNo)) wbCache.put(d.waybillNo, fetchWaybill(d.waybillNo));
+            for (DeliveryTask d : deliveries) {
+                if (!"已签收".equals(d.getStatus())) continue;
+                if (!wbCache.containsKey(d.getWaybillNo())) wbCache.put(d.getWaybillNo(), fetchWaybill(d.getWaybillNo()));
             }
         } catch (RuntimeException e) {
             return degraded("计费服务");
         }
 
         List<Map<String, Object>> out = new ArrayList<>();
-        for (TaskStore.Employee e : TaskStore.EMPLOYEES) { // 原版 FROM employees WHERE role='courier'（表序=id 序）
-            if (!"courier".equals(e.role())) continue;
+        for (Employee e : store.employees()) { // 原版 FROM employees WHERE role='courier'（表序=id 序）
+            if (!"courier".equals(e.getRole())) continue;
             long pk = 0, dv = 0, ex = 0, measured = 0, onTime = 0;
-            for (TaskStore.PickupTask t : pickups) {
-                if (t.courierId != null && t.courierId == e.id() && "已揽收".equals(t.status)) pk++;
+            for (PickupTask t : pickups) {
+                if (t.getCourierId() != null && t.getCourierId() == e.getId() && "已揽收".equals(t.getStatus())) pk++;
             }
-            for (TaskStore.DeliveryTask d : deliveries) {
-                if (d.courierId == null || d.courierId != e.id()) continue;
-                if ("已签收".equals(d.status)) {
+            for (DeliveryTask d : deliveries) {
+                if (d.getCourierId() == null || d.getCourierId() != e.getId()) continue;
+                if ("已签收".equals(d.getStatus())) {
                     dv++;
-                    Map<String, Object> w = wbCache.get(d.waybillNo);
+                    Map<String, Object> w = wbCache.get(d.getWaybillNo());
                     String promise = w == null ? null : asString(w.get("promise_time"));
                     String signed = w == null ? null : asString(w.get("signed_at"));
                     if (promise != null && signed != null) {
                         measured++;
                         if (signed.compareTo(promise) <= 0) onTime++;
                     }
-                } else if ("派送异常".equals(d.status)) {
+                } else if ("派送异常".equals(d.getStatus())) {
                     ex++;
                 }
             }
             Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", e.id());
-            m.put("code", e.code());
-            m.put("courier", e.name());
-            m.put("grid_code", e.gridCode());
+            m.put("id", e.getId());
+            m.put("code", e.getCode());
+            m.put("courier", e.getName());
+            m.put("grid_code", e.getGridCode());
             m.put("pickups", pk);
             m.put("deliveries", dv);
             m.put("exceptions", ex);
@@ -147,18 +148,18 @@ public class InternalTaskDataController {
     public ResponseEntity<?> transitLogs() {
         List<Map<String, Object>> out = new ArrayList<>();
         synchronized (store.lock) {
-            for (TaskStore.TransitLog t : store.transitLogs) { // 插入序=id 升序，排序由消费方按需处理
-                TaskStore.Employee e = TaskStore.employeeById(t.operatorId);
+            for (TransitLog t : store.transitLogs()) { // 插入序=id 升序，排序由消费方按需处理
+                Employee e = store.employeeById(t.getOperatorId());
                 Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", t.id);
-                m.put("waybill_no", t.waybillNo);
-                m.put("node", t.node);
-                m.put("next_hop", t.nextHop);
-                m.put("flight", t.flight);
-                m.put("operator_id", t.operatorId);
-                m.put("security", t.security);
-                m.put("created_at", t.createdAt);
-                m.put("operator", e == null ? null : e.name());
+                m.put("id", t.getId());
+                m.put("waybill_no", t.getWaybillNo());
+                m.put("node", t.getNode());
+                m.put("next_hop", t.getNextHop());
+                m.put("flight", t.getFlight());
+                m.put("operator_id", t.getOperatorId());
+                m.put("security", t.getSecurity());
+                m.put("created_at", t.getCreatedAt());
+                m.put("operator", e == null ? null : e.getName());
                 out.add(m);
             }
         }
@@ -172,15 +173,15 @@ public class InternalTaskDataController {
         String today = LocalDate.now().toString(); // date(x)=date('now','localtime') 的日期部分
         long todayPickups = 0, todaySigns = 0;
         synchronized (store.lock) {
-            for (TaskStore.PickupTask t : store.pickupTasks) {
-                if ("已揽收".equals(t.status) && t.assignedAt != null
-                        && t.assignedAt.length() >= 10 && t.assignedAt.substring(0, 10).equals(today)) {
+            for (PickupTask t : store.pickupTasks()) {
+                if ("已揽收".equals(t.getStatus()) && t.getAssignedAt() != null
+                        && t.getAssignedAt().length() >= 10 && t.getAssignedAt().substring(0, 10).equals(today)) {
                     todayPickups++;
                 }
             }
-            for (TaskStore.DeliveryTask t : store.deliveryTasks) {
-                if ("已签收".equals(t.status) && t.signedAt != null
-                        && t.signedAt.length() >= 10 && t.signedAt.substring(0, 10).equals(today)) {
+            for (DeliveryTask t : store.deliveryTasks()) {
+                if ("已签收".equals(t.getStatus()) && t.getSignedAt() != null
+                        && t.getSignedAt().length() >= 10 && t.getSignedAt().substring(0, 10).equals(today)) {
                     todaySigns++;
                 }
             }

@@ -17,16 +17,16 @@ final class ClaimJson {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** 理赔单整行（对应 SELECT * FROM claims：建表列序 + 迁移追加的 evidence）。 */
-    static Map<String, Object> claimJson(ClaimStore.ClaimRow c) {
+    static Map<String, Object> claimJson(Claim c) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("id", c.id);
-        m.put("exception_id", c.exceptionId);
-        m.put("amount", ClaimStore.num(c.amount));
-        m.put("rule", c.rule);
-        m.put("status", c.status);
-        m.put("approved_by", c.approvedBy);
-        m.put("paid_at", c.paidAt);
-        m.put("evidence", c.evidence);
+        m.put("id", c.getId());
+        m.put("exception_id", c.getExceptionId());
+        m.put("amount", ClaimStore.num(c.getAmount()));
+        m.put("rule", c.getRule());
+        m.put("status", c.getStatus());
+        m.put("approved_by", c.getApprovedBy());
+        m.put("paid_at", c.getPaidAt());
+        m.put("evidence", c.getEvidence());
         return m;
     }
 

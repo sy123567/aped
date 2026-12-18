@@ -3,6 +3,11 @@ server:
 spring:
   application:
     name: gateway-service
+  # token 黑名单 + pwdv 放 Redis（2026-12-08）：多实例共享；主机/端口用环境变量覆盖
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
   cloud:
     gateway:
       server:

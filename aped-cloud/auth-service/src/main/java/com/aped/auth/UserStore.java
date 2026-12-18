@@ -3,20 +3,31 @@ package com.aped.auth;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Base64;
-import java.util.LinkedHashMap;
-import java.util.Map;
 import javax.crypto.SecretKeyFactory;
 import javax.crypto.spec.PBEKeySpec;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 账号种子（与原版 db.js 完全一致）：角色账号 admin/dispatch/courier/claims/finance/ops，
- * 客户账号 zhangsan/lisi/wangwu（绑 customers 1/2/3），初始密码统一 123456。
- * 批次1 用内存存储；口令以 PBKDF2 加盐哈希保存（原版为 SQLite + scrypt，落库留待后续批次）。
+ * 账号存储（落库版，2026-12-08）：原内存 Map 改为 MySQL 库
+ *（spring-boot-starter-data-jpa + MySQL，库 aped_auth，重启不丢）。
+ * 对外形态不变：User 仍是 AuthController / JwtCodec 见到的同一类型，
+ * id、username、role、employeeId、customerId、displayName、active、passwordVersion
+ * 字段与 verify / setPassword 语义一字不动；口令仍为 PBKDF2 加盐哈希，绝不存明文。
+ * 种子与原版 db.js / 原内存版完全一致，表为空时才播（已落库后重启不再播种）。
+ * sessions 表对应 JWT 黑名单仍放内存（AuthController.revoked），不动。
  */
 @Component
 public class UserStore {
+
+    static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    static String now() {
+        return LocalDateTime.now().format(FMT);
+    }
 
     public static class User {
         public final long id;
@@ -40,6 +51,20 @@ public class UserStore {
             this.customerId = customerId;
             this.displayName = displayName;
             setPassword(rawPassword);
+        }
+
+        /** 从库记录重建：直接沿用库里的盐与哈希，不重新哈希（重哈希会使旧口令失效）。 */
+        User(long id, String username, String role, Long employeeId, Long customerId,
+             String displayName, String salt, String pwdHash, int passwordVersion) {
+            this.id = id;
+            this.username = username;
+            this.role = role;
+            this.employeeId = employeeId;
+            this.customerId = customerId;
+            this.displayName = displayName;
+            this.salt = salt;
+            this.pwdHash = pwdHash;
+            this.passwordVersion = passwordVersion;
         }
 
         void setPassword(String raw) {
@@ -68,32 +93,91 @@ public class UserStore {
         }
     }
 
-    private final Map<String, User> byUsername = new LinkedHashMap<>();
-    private final Map<Long, User> byId = new LinkedHashMap<>();
+    private final UserRepository repo;
 
-    public UserStore() {
-        // employees 种子顺序（db.js）：S6001=1, K1001=2, K1002=3, D2001=4, C3001=5, F4001=6, O5001=7
-        add(new User(1, "admin", "admin", null, null, "系统管理员", "123456"));
-        add(new User(2, "dispatch", "dispatcher", 4L, null, "调度员老周", "123456"));
-        add(new User(3, "courier", "courier", 2L, null, "快递员小李", "123456"));
-        add(new User(4, "claims", "claims", 5L, null, "理赔专员小陈", "123456"));
-        add(new User(5, "finance", "finance", 6L, null, "财务小赵", "123456"));
-        add(new User(6, "ops", "ops", 7L, null, "运营小孙", "123456"));
-        add(new User(7, "zhangsan", "customer", null, 1L, "张三", "123456"));
-        add(new User(8, "lisi", "customer", null, 2L, "李四", "123456"));
-        add(new User(9, "wangwu", "customer", null, 3L, "王五", "123456"));
+    public UserStore(UserRepository repo) {
+        this.repo = repo;
+        seedIfEmpty();
     }
 
-    private void add(User u) {
-        byUsername.put(u.username, u);
-        byId.put(u.id, u);
+    /**
+     * 种子（与原版 db.js / 原内存版完全一致）：角色账号 admin/dispatch/courier/claims/finance/ops，
+     * 客户账号 zhangsan/lisi/wangwu（绑 customers 1/2/3），初始密码统一 123456。
+     * 当且仅当 users 表为空时播种；已落库后重启不再播种（改密后的口令不会被种子覆盖）。
+     */
+    private void seedIfEmpty() {
+        if (repo.count() > 0) {
+            return;
+        }
+        // employees 种子顺序（db.js）：S6001=1, K1001=2, K1002=3, D2001=4, C3001=5, F4001=6, O5001=7
+        seed(1, "admin", "admin", null, null, "系统管理员");
+        seed(2, "dispatch", "dispatcher", 4L, null, "调度员老周");
+        seed(3, "courier", "courier", 2L, null, "快递员小李");
+        seed(4, "claims", "claims", 5L, null, "理赔专员小陈");
+        seed(5, "finance", "finance", 6L, null, "财务小赵");
+        seed(6, "ops", "ops", 7L, null, "运营小孙");
+        seed(7, "zhangsan", "customer", null, 1L, "张三");
+        seed(8, "lisi", "customer", null, 2L, "李四");
+        seed(9, "wangwu", "customer", null, 3L, "王五");
+    }
+
+    private void seed(long id, String username, String role, Long employeeId, Long customerId,
+                      String displayName) {
+        User u = new User(id, username, role, employeeId, customerId, displayName, "123456");
+        UserRecord r = new UserRecord();
+        // 注意：不要 r.setId(id)。id 是 @GeneratedValue(IDENTITY)，显式设值后 save() 走 merge，
+        // 空表上 merge 不存在的行会抛 StaleObjectStateException，启动直接失败（2026-12-08 实测）。
+        // 全新表上按顺序插，IDENTITY 自然就是 1–9，与原版一致。
+        r.setUsername(u.username);
+        r.setRole(u.role);
+        r.setEmployeeId(u.employeeId);
+        r.setCustomerId(u.customerId);
+        r.setDisplayName(u.displayName);
+        r.setSalt(u.salt);
+        r.setPwdHash(u.pwdHash);
+        r.setActive(true);
+        r.setPasswordVersion(1);
+        r.setCreatedAt(now());
+        repo.save(r);
+    }
+
+    private static User toUser(UserRecord r) {
+        return new User(r.getId(), r.getUsername(), r.getRole(), r.getEmployeeId(),
+                r.getCustomerId(), r.getDisplayName(), r.getSalt(), r.getPwdHash(),
+                r.getPasswordVersion());
     }
 
     public User byUsername(String username) {
-        return username == null ? null : byUsername.get(username);
+        if (username == null) return null;
+        return repo.findByUsername(username).map(UserStore::toUser).orElse(null);
     }
 
     public User byId(long id) {
-        return byId.get(id);
+        return repo.findById(id).map(UserStore::toUser).orElse(null);
+    }
+
+    /**
+     * 持久化一次改密：改密后 setPassword（新盐新哈希）与 passwordVersion+1 必须落库，
+     * 否则重启后旧口令复活、旧 token 复活。由 AuthController 改密成功后调用。
+     */
+    @Transactional
+    public void save(User u) {
+        UserRecord r = repo.findById(u.id).orElse(null);
+        if (r == null) {
+            return;
+        }
+        r.setSalt(u.salt);
+        r.setPwdHash(u.pwdHash);
+        r.setPasswordVersion(u.passwordVersion);
+        repo.save(r);
+    }
+
+    /** 全部用户的口令版本号（uid → pwdv），供启动时刷进 Redis（见 PwdvSeeder）。 */
+    public java.util.Map<Long, Integer> allPwdv() {
+        java.util.Map<Long, Integer> out = new java.util.LinkedHashMap<>();
+        for (UserRecord r : repo.findAll()) {
+            out.put(r.getId(), r.getPasswordVersion());
+        }
+        return out;
     }
 }

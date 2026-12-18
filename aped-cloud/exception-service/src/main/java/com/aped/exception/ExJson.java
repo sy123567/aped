@@ -15,29 +15,29 @@ final class ExJson {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     /** 异常单整行（对应 SELECT * FROM exceptions：建表列序 + 迁移追加的 closed_at/severity）。 */
-    static Map<String, Object> exceptionJson(ExceptionStore.ExceptionRow r) {
+    static Map<String, Object> exceptionJson(ExceptionRecord r) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("id", r.id);
-        m.put("waybill_no", r.waybillNo);
-        m.put("type", r.type);
-        m.put("photos", r.photos);
-        m.put("desc_text", r.descText);
-        m.put("status", r.status);
-        m.put("created_at", r.createdAt);
-        m.put("closed_at", r.closedAt);
-        m.put("severity", r.severity);
+        m.put("id", r.getId());
+        m.put("waybill_no", r.getWaybillNo());
+        m.put("type", r.getType());
+        m.put("photos", r.getPhotos());
+        m.put("desc_text", r.getDescText());
+        m.put("status", r.getStatus());
+        m.put("created_at", r.getCreatedAt());
+        m.put("closed_at", r.getClosedAt());
+        m.put("severity", r.getSeverity());
         return m;
     }
 
     /** 轨迹事件整行（对应 SELECT * FROM events）。 */
-    static Map<String, Object> eventJson(ExceptionStore.EventRow e) {
+    static Map<String, Object> eventJson(ExceptionEvent e) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("id", e.id);
-        m.put("waybill_no", e.waybillNo);
-        m.put("order_no", e.orderNo);
-        m.put("node", e.node);
-        m.put("desc_text", e.descText);
-        m.put("created_at", e.createdAt);
+        m.put("id", e.getId());
+        m.put("waybill_no", e.getWaybillNo());
+        m.put("order_no", e.getOrderNo());
+        m.put("node", e.getNode());
+        m.put("desc_text", e.getDescText());
+        m.put("created_at", e.getCreatedAt());
         return m;
     }
 

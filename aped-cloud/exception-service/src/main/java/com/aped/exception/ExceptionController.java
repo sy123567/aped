@@ -74,13 +74,9 @@ public class ExceptionController {
 
         List<Map<String, Object>> out = new ArrayList<>();
         synchronized (store.lock) {
-            List<ExceptionStore.ExceptionRow> rows = new ArrayList<>();
-            for (ExceptionStore.ExceptionRow r : store.exceptions) {
-                if (waybillNo == null || waybillNo.equals(r.waybillNo)) rows.add(r);
-            }
-            rows.sort((a, b) -> Long.compare(b.id, a.id)); // ORDER BY e.id DESC
-            for (ExceptionStore.ExceptionRow r : rows) {
-                List<Map<String, Object>> cs = claimsByEx.getOrDefault(r.id, List.of());
+            List<ExceptionRecord> rows = store.list(waybillNo); // ORDER BY e.id DESC
+            for (ExceptionRecord r : rows) {
+                List<Map<String, Object>> cs = claimsByEx.getOrDefault(r.getId(), List.of());
                 if (cs.isEmpty()) {
                     out.add(joinedRow(r, null));
                 } else {
@@ -91,7 +87,7 @@ public class ExceptionController {
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
 
-    private static Map<String, Object> joinedRow(ExceptionStore.ExceptionRow r, Map<String, Object> claim) {
+    private static Map<String, Object> joinedRow(ExceptionRecord r, Map<String, Object> claim) {
         Map<String, Object> m = ExJson.exceptionJson(r);
         m.put("claim_id", claim == null ? null : claim.get("id"));
         m.put("amount", claim == null ? null : claim.get("amount"));
@@ -106,7 +102,7 @@ public class ExceptionController {
     @GetMapping("/exceptions/{id}")
     public ResponseEntity<?> detail(@PathVariable String id) {
         Long eid = ExJson.asLong(id);
-        ExceptionStore.ExceptionRow ex = null;
+        ExceptionRecord ex = null;
         if (eid != null) {
             synchronized (store.lock) {
                 ex = store.byId(eid);
@@ -116,14 +112,14 @@ public class ExceptionController {
 
         Map<String, Object> waybill = null;
         try {
-            waybill = waybills.fetch(ex.waybillNo);
+            waybill = waybills.fetch(ex.getWaybillNo());
         } catch (WaybillGateway.Down ignored) {
             // 详情只读拼装：运单服务不可用时 waybill 降级为 null
         }
 
         List<Map<String, Object>> claims = new ArrayList<>();
         try {
-            List<Map<String, Object>> cs = ExJson.dataList(claimClient.listByException(ex.id));
+            List<Map<String, Object>> cs = ExJson.dataList(claimClient.listByException(ex.getId()));
             if (cs != null) claims.addAll(cs); // 下游内部接口已按 id 倒序（对应原版 ORDER BY id DESC）
         } catch (Exception ignored) {
             // 降级为无理赔单
@@ -131,11 +127,11 @@ public class ExceptionController {
 
         // 批次 6 起详情 events 为运单全量轨迹（对应原版 SELECT * FROM events WHERE waybill_no=?）：
         // 优先从 track-service 读（各环节事件已统一收口），track 不可用时降级读本服务本地日志。
-        List<Map<String, Object>> eventRows = events.trackEventsOf(ex.waybillNo);
+        List<Map<String, Object>> eventRows = events.trackEventsOf(ex.getWaybillNo());
         if (eventRows == null) {
             eventRows = new ArrayList<>();
             synchronized (store.lock) {
-                for (ExceptionStore.EventRow e : store.eventsOf(ex.waybillNo)) eventRows.add(ExJson.eventJson(e));
+                for (ExceptionEvent e : store.eventsOf(ex.getWaybillNo())) eventRows.add(ExJson.eventJson(e));
             }
         }
 
@@ -173,18 +169,9 @@ public class ExceptionController {
 
         String photos = ExJson.asString(body.get("photos"));
         String desc = ExJson.asString(body.get("desc"));
-        ExceptionStore.ExceptionRow r = new ExceptionStore.ExceptionRow();
+        ExceptionRecord r;
         synchronized (store.lock) {
-            r.id = store.nextId();
-            r.waybillNo = waybillNo;
-            r.type = type;
-            r.photos = photos == null ? "" : photos;
-            r.descText = desc == null ? "" : desc;
-            r.status = "待处理";
-            r.createdAt = ExceptionStore.now();
-            r.closedAt = null;
-            r.severity = "中度";
-            store.exceptions.add(r);
+            r = store.create(waybillNo, type, photos, desc);
         }
 
         // 原版在同一事务里推运单状态：失败整体回滚（此处以补偿删除等价实现）
@@ -193,11 +180,11 @@ public class ExceptionController {
             try {
                 err = waybills.pushStatus(waybillNo, "异常");
             } catch (WaybillGateway.Down e) {
-                removeRow(r.id);
+                removeRow(r.getId());
                 return degraded();
             }
             if (err != null) {
-                removeRow(r.id);
+                removeRow(r.getId());
                 return fail(err, HttpStatus.BAD_REQUEST);
             }
         }
@@ -207,12 +194,12 @@ public class ExceptionController {
             store.addEvent(waybillNo, "异常登记", regDesc);
         }
         events.publish(waybillNo, "异常登记", regDesc);
-        return ResponseEntity.ok(Map.of("ok", true, "data", Map.of("id", r.id)));
+        return ResponseEntity.ok(Map.of("ok", true, "data", Map.of("id", r.getId())));
     }
 
     private void removeRow(long id) {
         synchronized (store.lock) {
-            store.exceptions.removeIf(r -> r.id == id);
+            store.deleteById(id);
         }
     }
 
@@ -243,34 +230,35 @@ public class ExceptionController {
     public ResponseEntity<?> close(@PathVariable String id,
                                    @RequestBody(required = false) Map<String, Object> b) {
         Long eid = ExJson.asLong(id);
-        ExceptionStore.ExceptionRow ex = null;
+        ExceptionRecord ex = null;
         if (eid != null) {
             synchronized (store.lock) {
                 ex = store.byId(eid);
             }
         }
         if (ex == null) return fail("异常单不存在", HttpStatus.NOT_FOUND);
-        if ("已理赔".equals(ex.status) || "已关闭".equals(ex.status)) {
-            return fail("异常单已" + ex.status, HttpStatus.BAD_REQUEST);
+        if ("已理赔".equals(ex.getStatus()) || "已关闭".equals(ex.getStatus())) {
+            return fail("异常单已" + ex.getStatus(), HttpStatus.BAD_REQUEST);
         }
         String reason = b == null ? null : ExJson.asString(b.get("reason"));
-        if (reason == null) reason = "拒收".equals(ex.type) ? "收件人拒收，原件退回" : "无需理赔，直接关闭";
+        if (reason == null) reason = "拒收".equals(ex.getType()) ? "收件人拒收，原件退回" : "无需理赔，直接关闭";
 
         // 先推运单状态（可失败步），成功后再落本地关闭，等价原版事务回滚语义
         String err;
         try {
-            err = waybills.pushStatus(ex.waybillNo, "已关闭");
+            err = waybills.pushStatus(ex.getWaybillNo(), "已关闭");
         } catch (WaybillGateway.Down e) {
             return degraded();
         }
         if (err != null) return fail(err, HttpStatus.BAD_REQUEST);
 
         synchronized (store.lock) {
-            ex.status = "已关闭";
-            ex.closedAt = ExceptionStore.now();
-            store.addEvent(ex.waybillNo, "异常关闭", reason);
+            ex.setStatus("已关闭");
+            ex.setClosedAt(ExceptionStore.now());
+            store.save(ex);
+            store.addEvent(ex.getWaybillNo(), "异常关闭", reason);
         }
-        events.publish(ex.waybillNo, "异常关闭", reason);
+        events.publish(ex.getWaybillNo(), "异常关闭", reason);
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("status", "已关闭");
         data.put("reason", reason);

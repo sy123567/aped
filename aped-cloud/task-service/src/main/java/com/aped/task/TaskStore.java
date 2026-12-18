@@ -1,20 +1,30 @@
 package com.aped.task;
 
+import jakarta.annotation.PostConstruct;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 任务服务内存数据（对应原版 employees / pickup_tasks / delivery_tasks / transit_logs /
- * routing_hubs 五表）。按全量计划：employees 归 task-service 运力侧（负载视图的数据源），
- * 种子与 db.js 全新库一致（含分拣员 S6001 先行插入的 id 序：S6001=1, K1001=2, K1002=3,
- * D2001=4, C3001=5, F4001=6, O5001=7，与 auth-service 账号种子的 employee_id 口径一致）。
- * 与前批次口径一致：先内存实现，落库留待后续批次。
+ * 任务服务数据层（落库版，2026-12-08）：原内存 List + AtomicLong 改为 MySQL 库
+ *（spring-boot-starter-data-jpa + MySQL，库 aped_task，重启不丢）。
+ * 对应原版 employees / pickup_tasks / delivery_tasks / transit_logs / routing_hubs 五表；
+ * 表名、列名、种子值均按 ~/workspace/aped_midterm/src/backend/db.js。
+ *
+ * 种子只在表为空时播（db.js 的 cnt()==0 口径）：
+ * - employees：分拣员 S6001 先行插入（id 序 S6001=1, K1001=2, K1002=3, D2001=4,
+ *   C3001=5, F4001=6, O5001=7，与 auth-service 账号种子的 employee_id 口径一致）；
+ * - routing_hubs：6 行，按 db.js 的播种值；
+ * - pickup_tasks / transit_logs / delivery_tasks：无种子行，由接口创建。
+ * 已落库后重启不再播种。
+ *
+ * 对外形态不变：ID 由库自增；时间字段仍为 "yyyy-MM-dd HH:mm:ss" 字符串；
+ * 负载按 v_courier_load 定义实时算（揽收任务待接单/已接单计数，派件任务不计），
+ * 用聚合查询，不建 SQL 视图。
  */
 @Component
 public class TaskStore {
@@ -36,110 +46,118 @@ public class TaskStore {
         return v;
     }
 
-    /* ---------------- 员工（employees） ---------------- */
+    /** 全店单一锁：多行写按原版 tx() 的串行语义处理（跨服务写链无分布式事务，同批次 3 口径）。 */
+    static final Object lock = new Object();
 
-    public record Employee(long id, String code, String name, String role, String gridCode) {}
+    private final EmployeeRepository employeeRepo;
+    private final RoutingHubRepository hubRepo;
+    private final PickupTaskRepository pickupRepo;
+    private final DeliveryTaskRepository deliveryRepo;
+    private final TransitLogRepository transitRepo;
 
-    static final List<Employee> EMPLOYEES = List.of(
-            new Employee(1, "S6001", "分拣员小吴", "sorter", null),
-            new Employee(2, "K1001", "快递员小李", "courier", "G-HZ-BJ"),
-            new Employee(3, "K1002", "快递员小王", "courier", "G-SH-PD"),
-            new Employee(4, "D2001", "调度员老周", "dispatcher", null),
-            new Employee(5, "C3001", "理赔专员小陈", "claims", null),
-            new Employee(6, "F4001", "财务小赵", "finance", null),
-            new Employee(7, "O5001", "运营小孙", "ops", null));
-
-    static Employee employeeById(Long id) {
-        if (id == null) return null;
-        for (Employee e : EMPLOYEES) if (e.id() == id) return e;
-        return null;
+    public TaskStore(EmployeeRepository employeeRepo, RoutingHubRepository hubRepo,
+                     PickupTaskRepository pickupRepo, DeliveryTaskRepository deliveryRepo,
+                     TransitLogRepository transitRepo) {
+        this.employeeRepo = employeeRepo;
+        this.hubRepo = hubRepo;
+        this.pickupRepo = pickupRepo;
+        this.deliveryRepo = deliveryRepo;
+        this.transitRepo = transitRepo;
     }
 
-    /* ---------------- 分拨枢纽（routing_hubs，按 code 序 = 原版 getHubs 的 ORDER BY code） ---------------- */
+    /** 种子：当且仅当表为空才播（值一字不动照 db.js）；已落库后重启不再播种。 */
+    @PostConstruct
+    void seed() {
+        if (employeeRepo.count() == 0) {
+            // 分拣员先行插入（db.js：先补种 sorter，再在主数据里插其余 6 人）
+            employeeRepo.save(new Employee("S6001", "分拣员小吴", "sorter", null));
+            employeeRepo.save(new Employee("K1001", "快递员小李", "courier", "G-HZ-BJ"));
+            employeeRepo.save(new Employee("K1002", "快递员小王", "courier", "G-SH-PD"));
+            employeeRepo.save(new Employee("D2001", "调度员老周", "dispatcher", null));
+            employeeRepo.save(new Employee("C3001", "理赔专员小陈", "claims", null));
+            employeeRepo.save(new Employee("F4001", "财务小赵", "finance", null));
+            employeeRepo.save(new Employee("O5001", "运营小孙", "ops", null));
+        }
+        if (hubRepo.count() == 0) {
+            hubRepo.save(new RoutingHub("HGH", "杭州萧山航空枢纽", "air", "浙江省", "杭州市", "浙江,上海,江苏,安徽,江西,福建"));
+            hubRepo.save(new RoutingHub("SHA", "上海虹桥航空枢纽", "air", "上海市", "上海市", "上海,江苏,浙江,安徽,山东"));
+            hubRepo.save(new RoutingHub("PEK", "北京首都航空枢纽", "air", "北京市", "北京市", "北京,天津,河北,山西,内蒙古,辽宁,吉林,黑龙江"));
+            hubRepo.save(new RoutingHub("CAN", "广州白云航空枢纽", "air", "广东省", "广州市", "广东,广西,海南,福建,湖南"));
+            hubRepo.save(new RoutingHub("CTU", "成都双流航空枢纽", "air", "四川省", "成都市", "四川,重庆,贵州,云南,西藏"));
+            hubRepo.save(new RoutingHub("XIY", "西安咸阳陆运枢纽", "land", "陕西省", "西安市", "陕西,甘肃,宁夏,青海,新疆"));
+        }
+    }
 
-    public record Hub(String code, String name, String type, String province, String city, String coverage) {}
+    /* ---------------- 员工（employees） ---------------- */
 
-    static final List<Hub> HUBS = List.of(
-            new Hub("CAN", "广州白云航空枢纽", "air", "广东省", "广州市", "广东,广西,海南,福建,湖南"),
-            new Hub("CTU", "成都双流航空枢纽", "air", "四川省", "成都市", "四川,重庆,贵州,云南,西藏"),
-            new Hub("HGH", "杭州萧山航空枢纽", "air", "浙江省", "杭州市", "浙江,上海,江苏,安徽,江西,福建"),
-            new Hub("PEK", "北京首都航空枢纽", "air", "北京市", "北京市", "北京,天津,河北,山西,内蒙古,辽宁,吉林,黑龙江"),
-            new Hub("SHA", "上海虹桥航空枢纽", "air", "上海市", "上海市", "上海,江苏,浙江,安徽,山东"),
-            new Hub("XIY", "西安咸阳陆运枢纽", "land", "陕西省", "西安市", "陕西,甘肃,宁夏,青海,新疆"));
+    /** id 升序（= 原版表序）。 */
+    public List<Employee> employees() {
+        return employeeRepo.findAllByOrderByIdAsc();
+    }
+
+    public Employee employeeById(Long id) {
+        if (id == null) return null;
+        return employeeRepo.findById(id).orElse(null);
+    }
+
+    /* ---------------- 分拨枢纽（routing_hubs） ---------------- */
+
+    /** code 升序（= 原版 getHubs 的 ORDER BY code，RoutingEngine 按此序命中枢纽）。 */
+    public List<RoutingHub> hubs() {
+        return hubRepo.findAllByOrderByCodeAsc();
+    }
 
     /* ---------------- 揽收任务（pickup_tasks） ---------------- */
 
-    static final class PickupTask {
-        long id;
-        long orderId;
-        Long courierId;
-        String status = "待接单";   // 待接单/已接单/已揽收/已回滚
-        String assignedAt;
-        String acceptedAt;
-        String rollbackReason;
+    /** id 升序（= 原版插入序）。 */
+    public List<PickupTask> pickupTasks() {
+        return pickupRepo.findAllByOrderByIdAsc();
+    }
+
+    public PickupTask pickupById(long id) {
+        return pickupRepo.findById(id).orElse(null);
+    }
+
+    @Transactional
+    public PickupTask savePickup(PickupTask t) {
+        return pickupRepo.save(t);
     }
 
     /* ---------------- 派件任务（delivery_tasks） ---------------- */
 
-    static final class DeliveryTask {
-        long id;
-        String waybillNo;
-        Long courierId;
-        String receiver;
-        String addr;
-        String status = "待派送";   // 待派送/派送中/已签收/派送异常（原版无接口把任务置派送中，照原版）
-        String signer;
-        String signWay;
-        String signedAt;
+    /** id 升序（= 原版插入序）。 */
+    public List<DeliveryTask> deliveryTasks() {
+        return deliveryRepo.findAllByOrderByIdAsc();
+    }
+
+    public DeliveryTask deliveryById(long id) {
+        return deliveryRepo.findById(id).orElse(null);
+    }
+
+    @Transactional
+    public DeliveryTask saveDelivery(DeliveryTask t) {
+        return deliveryRepo.save(t);
     }
 
     /* ---------------- 中转登记（transit_logs） ---------------- */
 
-    static final class TransitLog {
-        long id;
-        String waybillNo;
-        String node;
-        String nextHop;
-        String flight;
-        Long operatorId;
-        int security;
-        String createdAt;
+    /** id 升序（= 原版插入序）。 */
+    public List<TransitLog> transitLogs() {
+        return transitRepo.findAllByOrderByIdAsc();
     }
 
-    final List<PickupTask> pickupTasks = new ArrayList<>();
-    final List<DeliveryTask> deliveryTasks = new ArrayList<>();
-    final List<TransitLog> transitLogs = new ArrayList<>();
-
-    private final AtomicLong pickupSeq = new AtomicLong(0);
-    private final AtomicLong deliverySeq = new AtomicLong(0);
-    private final AtomicLong transitSeq = new AtomicLong(0);
-
-    /** 全店单一锁：多行写按原版 tx() 的串行语义处理（跨服务写链无分布式事务，同批次 3 口径）。 */
-    final Object lock = new Object();
-
-    long nextPickupId() { return pickupSeq.incrementAndGet(); }
-    long nextDeliveryId() { return deliverySeq.incrementAndGet(); }
-    long nextTransitId() { return transitSeq.incrementAndGet(); }
-
-    PickupTask pickupById(long id) {
-        for (PickupTask t : pickupTasks) if (t.id == id) return t;
-        return null;
+    @Transactional
+    public TransitLog saveTransit(TransitLog t) {
+        return transitRepo.save(t);
     }
 
-    DeliveryTask deliveryById(long id) {
-        for (DeliveryTask t : deliveryTasks) if (t.id == id) return t;
-        return null;
+    /** 运单是否已有 security=1 的中转登记（供 exception-service 定责判定）。 */
+    public boolean transitSecurityPassed(String waybillNo) {
+        return transitRepo.existsByWaybillNoAndSecurity(waybillNo, 1);
     }
 
     /** 对应 v_courier_load 的 load：该快递员 status IN ('待接单','已接单') 的揽收任务数（派件任务不计，同原版视图）。 */
-    long courierLoad(long employeeId) {
-        long n = 0;
-        for (PickupTask t : pickupTasks) {
-            if (t.courierId != null && t.courierId == employeeId
-                    && ("待接单".equals(t.status) || "已接单".equals(t.status))) {
-                n++;
-            }
-        }
-        return n;
+    public long courierLoad(long employeeId) {
+        return pickupRepo.countByCourierIdAndStatusIn(employeeId, List.of("待接单", "已接单"));
     }
 }

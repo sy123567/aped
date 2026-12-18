@@ -111,16 +111,16 @@ public class ClaimController {
 
     @GetMapping("/claims")
     public ResponseEntity<?> list() {
-        List<ClaimStore.ClaimRow> rows;
+        List<Claim> rows;
         synchronized (store.lock) {
-            rows = new ArrayList<>(store.claims);
+            rows = new ArrayList<>(store.all());
         }
-        rows.sort((a, b) -> Long.compare(b.id, a.id)); // ORDER BY c.id DESC
+        rows.sort((a, b) -> Long.compare(b.getId(), a.getId())); // ORDER BY c.id DESC
         Map<Long, Map<String, Object>> exCache = new HashMap<>();
         List<Map<String, Object>> out = new ArrayList<>();
-        for (ClaimStore.ClaimRow c : rows) {
+        for (Claim c : rows) {
             Map<String, Object> m = ClaimJson.claimJson(c);
-            Map<String, Object> ex = exCache.computeIfAbsent(c.exceptionId, id -> {
+            Map<String, Object> ex = exCache.computeIfAbsent(c.getExceptionId(), id -> {
                 try {
                     return fetchException(id);
                 } catch (Down d) {
@@ -154,8 +154,8 @@ public class ClaimController {
             return fail("异常单已" + exStatus + "，不能再发起理赔", HttpStatus.BAD_REQUEST);
         }
         synchronized (store.lock) {
-            for (ClaimStore.ClaimRow c : store.claims) {
-                if (c.exceptionId == eid && ("待审批".equals(c.status) || "已赔付".equals(c.status))) {
+            for (Claim c : store.all()) {
+                if (c.getExceptionId() == eid && ("待审批".equals(c.getStatus()) || "已赔付".equals(c.getStatus()))) {
                     return fail("该异常单已存在待审批或已赔付的理赔单", HttpStatus.BAD_REQUEST);
                 }
             }
@@ -198,20 +198,19 @@ public class ClaimController {
         if (evidence == null) evidence = ClaimJson.asString(ex.get("photos"));
         if (evidence == null) evidence = "";
 
-        ClaimStore.ClaimRow row = new ClaimStore.ClaimRow();
+        Claim row = new Claim();
         try {
             // 对应原版 tx 内的三写一事件：severity 落档 → 理赔单落库 → 异常单转待审批 → 轨迹
             updateException(eid, Map.of("severity", String.valueOf(a.get("severity"))));
             synchronized (store.lock) {
-                row.id = store.nextId();
-                row.exceptionId = eid;
-                row.amount = ClaimJson.round2(amt);
-                row.rule = String.join("；", ruleList);
-                row.status = "待审批";
-                row.evidence = evidence;
-                row.approvedBy = null;
-                row.paidAt = null;
-                store.claims.add(row);
+                row.setExceptionId(eid);
+                row.setAmount(ClaimJson.round2(amt));
+                row.setRule(String.join("；", ruleList));
+                row.setStatus("待审批");
+                row.setEvidence(evidence);
+                row.setApprovedBy(null);
+                row.setPaidAt(null);
+                row = store.save(row);
             }
             updateException(eid, Map.of("status", "待审批"));
             postEvent(ClaimJson.asString(ex.get("waybill_no")), "理赔受理",
@@ -221,7 +220,7 @@ public class ClaimController {
         }
 
         Map<String, Object> data = new LinkedHashMap<>();
-        data.put("claim_id", row.id);
+        data.put("claim_id", row.getId());
         data.put("amount", ClaimStore.num(ClaimJson.round2(amt)));
         data.put("liable", a.get("liable"));
         data.put("liable_label", a.get("liable_label"));
@@ -241,20 +240,20 @@ public class ClaimController {
     public ResponseEntity<?> approve(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
         Long cid = ClaimJson.asLong(body.get("id"));
-        ClaimStore.ClaimRow c = null;
+        Claim c = null;
         if (cid != null) {
             synchronized (store.lock) {
                 c = store.byId(cid);
             }
         }
         if (c == null) return fail("理赔单不存在", HttpStatus.NOT_FOUND);
-        if (!"待审批".equals(c.status)) {
-            return fail("理赔单已" + c.status + "，不能重复审批", HttpStatus.BAD_REQUEST);
+        if (!"待审批".equals(c.getStatus())) {
+            return fail("理赔单已" + c.getStatus() + "，不能重复审批", HttpStatus.BAD_REQUEST);
         }
 
         Map<String, Object> ex;
         try {
-            ex = fetchException(c.exceptionId);
+            ex = fetchException(c.getExceptionId());
         } catch (Down d) {
             return degraded("异常服务");
         }
@@ -267,10 +266,11 @@ public class ClaimController {
         try {
             if (reject) {
                 synchronized (store.lock) {
-                    c.status = "已驳回";
-                    c.approvedBy = by;
+                    c.setStatus("已驳回");
+                    c.setApprovedBy(by);
+                    store.save(c);
                 }
-                updateException(c.exceptionId, Map.of("status", "待处理"));
+                updateException(c.getExceptionId(), Map.of("status", "待处理"));
                 postEvent(waybillNo, "理赔驳回", "审批人：" + by);
                 return ResponseEntity.ok(Map.of("ok", true, "data", Map.of("status", "已驳回")));
             }
@@ -279,14 +279,15 @@ public class ClaimController {
             String err = pushWaybillClosed(waybillNo);
             if (err != null) return fail(err, HttpStatus.BAD_REQUEST);
             synchronized (store.lock) {
-                c.status = "已赔付";
-                c.approvedBy = by;
-                c.paidAt = ClaimStore.now();
+                c.setStatus("已赔付");
+                c.setApprovedBy(by);
+                c.setPaidAt(ClaimStore.now());
+                store.save(c);
             }
-            updateException(c.exceptionId, Map.of("status", "已理赔"));
-            postEvent(waybillNo, "理赔赔付", "赔付 ¥" + ClaimJson.jsNum(c.amount) + "，审批人：" + by);
+            updateException(c.getExceptionId(), Map.of("status", "已理赔"));
+            postEvent(waybillNo, "理赔赔付", "赔付 ¥" + ClaimJson.jsNum(c.getAmount()) + "，审批人：" + by);
             writeNotify("claim_paid", waybillNo,
-                    "运单 " + waybillNo + " 理赔已赔付 ¥" + ClaimJson.jsNum(c.amount));
+                    "运单 " + waybillNo + " 理赔已赔付 ¥" + ClaimJson.jsNum(c.getAmount()));
             return ResponseEntity.ok(Map.of("ok", true, "data", Map.of("status", "已赔付")));
         } catch (Down d) {
             return degraded(d.getMessage());

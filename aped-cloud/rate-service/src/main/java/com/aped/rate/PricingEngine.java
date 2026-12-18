@@ -18,8 +18,59 @@ import java.util.Map;
  *
  * 运价卡（products）与规则（pricing_rules）为原版 db.js 种子的内存副本，
  * 与原版定版值一致（DB 中 pricing_rules 与 pricing.js 的 DEFAULT_RULES 相同）。
+ *
+ * 落库版（2026-12-08）：内存仍是计费热路径（computeFee 每次读内存，与原版每次查表等价，
+ * 且公式/返回形态一字不动）；MySQL 库是唯一事实源。启动时 RateStore 把库值载入内存
+ * （表空才播种子）；PUT 改价/改规则都先写库再改内存，重启后不再恢复种子值。
  */
 public final class PricingEngine {
+
+    /** 静态引擎写库的出口，由 RateStore 在启动时绑定；未绑定时只改内存（保持旧行为）。 */
+    public interface RatePersistence {
+        void saveProduct(Product product);
+
+        void saveRule(String key, double value);
+    }
+
+    private static volatile RatePersistence persistence;
+
+    public static void bindPersistence(RatePersistence p) {
+        persistence = p;
+    }
+
+    /**
+     * 启动时用库里的运价卡替换内存副本（空列表不替换，保留种子兜底）。
+     * 只替换数据，不写库。
+     */
+    public static void replaceProducts(List<Product> products) {
+        if (products == null || products.isEmpty()) {
+            return;
+        }
+        synchronized (PRODUCTS) {
+            PRODUCTS.clear();
+            PRODUCTS.addAll(products);
+        }
+    }
+
+    /**
+     * 启动时用库里的规则替换内存副本：以种子为底（保证 14 个键齐全），再用库值覆盖。
+     * 只替换数据，不写库；键顺序保持种子顺序（pricingMeta 的 rules 字段顺序与原版一致）。
+     */
+    public static void replaceRules(Map<String, Double> rules) {
+        if (rules == null || rules.isEmpty()) {
+            return;
+        }
+        synchronized (RULES) {
+            RULES.clear();
+            RULES.putAll(seedRules());
+            RULES.putAll(rules);
+        }
+    }
+
+    /** 规则键的种子顺序（pricingMeta 键序、RateStore 播种与载入顺序都以此为准）。 */
+    public static List<String> ruleKeys() {
+        return new ArrayList<>(seedRules().keySet());
+    }
 
     /* ---------------- 基础数值工具（对齐 JS 语义） ---------------- */
 
@@ -99,6 +150,10 @@ public final class PricingEngine {
                         contPrice == null ? p.contPrice() : contPrice,
                         volDivisor == null ? p.volDivisor() : volDivisor,
                         p.sort(), p.active());
+                // 落库：先写库成功再改内存，写库失败则内存保持原值、异常上抛给调用方
+                if (persistence != null) {
+                    persistence.saveProduct(u);
+                }
                 PRODUCTS.set(i, u);
                 return u;
             }
@@ -181,9 +236,33 @@ public final class PricingEngine {
         return RULE_NOTES.get(key);
     }
 
-    /** 对应原版 UPDATE pricing_rules SET value=? WHERE key=?。 */
+    /** 规则单位（原版 pricing_rules.unit，种子值见 db.js）。 */
+    private static final Map<String, String> RULE_UNITS = Map.ofEntries(
+            Map.entry("min_charge", "元"),
+            Map.entry("fuel_rate", "比例"),
+            Map.entry("insured_rate", "比例"),
+            Map.entry("pack_fee", "元"),
+            Map.entry("overweight_kg", "kg"),
+            Map.entry("overweight_fee", "元"),
+            Map.entry("oversize_cm", "cm"),
+            Map.entry("oversize_fee", "元"),
+            Map.entry("monthly_discount", "比例"),
+            Map.entry("zone_same_city", "系数"),
+            Map.entry("zone_same_province", "系数"),
+            Map.entry("zone_region", "系数"),
+            Map.entry("zone_cross", "系数"),
+            Map.entry("zone_remote", "系数"));
+
+    public static String ruleUnit(String key) {
+        return RULE_UNITS.get(key);
+    }
+
+    /** 对应原版 UPDATE pricing_rules SET value=? WHERE key=?：先写库再改内存。 */
     public static void updateRule(String key, double value) {
         synchronized (RULES) {
+            if (persistence != null) {
+                persistence.saveRule(key, value);
+            }
             RULES.put(key, value);
         }
     }

@@ -7,8 +7,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -51,13 +49,14 @@ public class AuthController {
     private final UserStore users;
     private final JwtCodec jwt;
     private final long ttlHours;
-    /** 已退出登录的 token 黑名单（原版删会话行；JWT 无状态，这里用内存黑名单等价实现）。 */
-    private final Set<String> revoked = ConcurrentHashMap.newKeySet();
+    /** 已退出登录的 token 黑名单（2026-12-08：原内存集改放 Redis，多实例共享，TTL 到期自动消失）。 */
+    private final TokenRevocation revocation;
 
-    public AuthController(UserStore users,
+    public AuthController(UserStore users, TokenRevocation revocation,
                           @Value("${aped.jwt.secret}") String secret,
                           @Value("${aped.jwt.ttl-hours:12}") long ttlHours) {
         this.users = users;
+        this.revocation = revocation;
         this.jwt = new JwtCodec(secret);
         this.ttlHours = ttlHours;
     }
@@ -94,7 +93,7 @@ public class AuthController {
     /** 校验当前请求 token，返回用户；无效返回 null（对应原版 currentUser + requireAuth）。 */
     private UserStore.User currentUser(HttpServletRequest req) {
         String token = tokenOf(req);
-        if (token.isEmpty() || revoked.contains(token)) return null;
+        if (token.isEmpty() || revocation.isRevoked(token)) return null;
         Map<String, String> claims = jwt.verify(token);
         if (claims == null || claims.get("uid") == null) return null;
         UserStore.User u = users.byId(Long.parseLong(claims.get("uid")));
@@ -116,6 +115,7 @@ public class AuthController {
             return fail("账号或密码错误", HttpStatus.UNAUTHORIZED);
         }
         Map<String, Object> issued = jwt.issue(u, ttlHours);
+        revocation.setPwdv(u.id, u.passwordVersion); // 登录时刷新 Redis 里的 pwdv，保证网关读到的版本与库一致
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("token", issued.get("token"));
         data.put("expires_at", FMT.format((Instant) issued.get("exp")));
@@ -144,7 +144,14 @@ public class AuthController {
     public ResponseEntity<Map<String, Object>> logout(HttpServletRequest req) {
         UserStore.User u = currentUser(req);
         if (u == null) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
-        revoked.add(tokenOf(req));
+        String token = tokenOf(req);
+        // 黑名单 TTL = token 剩余有效期（从 exp 算），过期后 Redis key 自动消失
+        long ttlSeconds = 0;
+        Map<String, String> claims = jwt.verify(token);
+        if (claims != null && claims.get("exp") != null) {
+            ttlSeconds = Long.parseLong(claims.get("exp")) - Instant.now().getEpochSecond();
+        }
+        revocation.revoke(token, ttlSeconds);
         return ok(Map.of());
     }
 
@@ -159,6 +166,8 @@ public class AuthController {
         if (newPw == null || newPw.length() < 6) return fail("新密码至少 6 位", HttpStatus.BAD_REQUEST);
         u.setPassword(newPw);
         u.passwordVersion++; // 旧 token 全部失效，强制重登
+        users.save(u); // 落库：改密后的新哈希与 pwdv 必须持久化，否则重启后旧口令/旧 token 复活
+        revocation.setPwdv(u.id, u.passwordVersion); // 同步写 Redis，网关立即按新版本校验
         return ok(Map.of("ok", true));
     }
 }

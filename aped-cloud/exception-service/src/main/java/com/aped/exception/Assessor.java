@@ -29,7 +29,7 @@ public class Assessor {
 
     /** 异常单不存在返回 null（调用方转 404）。severity/photos 为 null 时走原版默认链。 */
     public Map<String, Object> assessForException(long exceptionId, String severity, String photos) {
-        ExceptionStore.ExceptionRow ex;
+        ExceptionRecord ex;
         synchronized (store.lock) {
             ex = store.byId(exceptionId);
         }
@@ -37,7 +37,7 @@ public class Assessor {
 
         Map<String, Object> w = null;
         try {
-            w = waybills.fetch(ex.waybillNo);
+            w = waybills.fetch(ex.getWaybillNo());
         } catch (WaybillGateway.Down ignored) {
             // 只读试算降级：按无运单数据计（insured/fee 取 0）
         }
@@ -46,13 +46,13 @@ public class Assessor {
         if (Double.isNaN(insured)) insured = 0;
         if (Double.isNaN(fee)) fee = 0;
 
-        boolean securityPassed = securityPassed(ex.waybillNo);
-        String effSeverity = severity != null ? severity : (ex.severity != null ? ex.severity : "中度");
-        String effPhotos = photos != null ? photos : (ex.photos != null ? ex.photos : "");
+        boolean securityPassed = securityPassed(ex.getWaybillNo());
+        String effSeverity = severity != null ? severity : (ex.getSeverity() != null ? ex.getSeverity() : "中度");
+        String effPhotos = photos != null ? photos : (ex.getPhotos() != null ? ex.getPhotos() : "");
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("exception", ExJson.exceptionJson(ex));
-        out.putAll(ClaimEngine.assessClaim(ex.type, effSeverity, insured, fee, effPhotos, securityPassed));
+        out.putAll(ClaimEngine.assessClaim(ex.getType(), effSeverity, insured, fee, effPhotos, securityPassed));
         return out;
     }
 
@@ -71,8 +71,8 @@ public class Assessor {
             }
         }
         synchronized (store.lock) {
-            for (ExceptionStore.EventRow e : store.eventsOf(waybillNo)) {
-                if (e.descText != null && e.descText.contains("安检")) return true;
+            for (ExceptionEvent e : store.eventsOf(waybillNo)) {
+                if (e.getDescText() != null && e.getDescText().contains("安检")) return true;
             }
         }
         return false;

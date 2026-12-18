@@ -3,11 +3,13 @@ package com.aped.order;
 import java.util.List;
 
 /**
- * 下单依赖的主数据内存副本（种子与原版 db.js 逐字一致；落库留待后续批次）：
+ * 下单依赖的主数据内存副本（种子与原版 db.js 逐字一致）：
  * - 客户月结标记：下单/试算时查客户协议（原版 order→customers 表查询；
  *   全量计划中 order→customer 为 Feign 同步，本批次先用同种子内存副本，
  *   与批次 1 auth/customer 的内存种子口径一致）。
  * - 服务范围表：对应 helpers.js checkArea() 的判定数据。
+ * 落库决定（2026-12-08）：customers / service_areas 只作只读判定副本，保留为常量不动，
+ * 不另播进库——避免两份口径打架；orders 表本身已落 MySQL 库（见 OrderStore）。
  */
 public final class OrderData {
 

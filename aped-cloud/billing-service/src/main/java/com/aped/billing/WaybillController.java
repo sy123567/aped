@@ -118,11 +118,9 @@ public class WaybillController {
             snapshotJson = "{}";
         }
 
-        BillingStore.Waybill w = new BillingStore.Waybill();
+        Waybill w = new Waybill();
         synchronized (store.lock) {
-            List<String> nos = new ArrayList<>();
-            for (BillingStore.Waybill x : store.waybills) nos.add(x.waybillNo);
-            w.id = store.nextWaybillId();
+            List<String> nos = store.waybillNos();
             w.waybillNo = store.nextNo("88", 5, nos);
             w.orderId = orderId;
             w.orderNo = asString(body.get("orderNo"));
@@ -144,7 +142,7 @@ public class WaybillController {
             w.signedAt = null;
             w.feeSnapshot = snapshotJson;
             w.destZone = asString(fee.get("zone"));
-            store.waybills.add(w);
+            store.saveWaybill(w); // ID 由库自增
         }
 
         // 返回对应原版 createWaybillForOrder 的返回对象
@@ -206,11 +204,12 @@ public class WaybillController {
     public ResponseEntity<?> sign(@PathVariable String no,
                                   @RequestBody(required = false) Map<String, Object> b) {
         synchronized (store.lock) {
-            BillingStore.Waybill w = store.waybillByNo(no);
+            Waybill w = store.waybillByNo(no);
             if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
             String signedAt = b == null ? null : asString(b.get("signed_at"));
             w.status = "已签收";
             w.signedAt = signedAt == null ? BillingStore.now() : signedAt;
+            store.saveWaybill(w);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("waybill_no", w.waybillNo);
             data.put("status", w.status);
@@ -235,7 +234,7 @@ public class WaybillController {
     @GetMapping("/internal/waybills/{no}")
     public ResponseEntity<?> internalGet(@PathVariable String no) {
         synchronized (store.lock) {
-            BillingStore.Waybill w = store.waybillByNo(no);
+            Waybill w = store.waybillByNo(no);
             if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
             return ResponseEntity.ok(Map.of("ok", true, "data", waybillJson(w, true)));
         }
@@ -252,7 +251,7 @@ public class WaybillController {
         if (to == null || to.isBlank()) return fail("to 必填", HttpStatus.BAD_REQUEST);
         String signedAt = b == null ? null : asString(b.get("signed_at"));
         synchronized (store.lock) {
-            BillingStore.Waybill w = store.waybillByNo(no);
+            Waybill w = store.waybillByNo(no);
             if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
             if (!w.status.equals(to)) {
                 if (!WB_FLOW.getOrDefault(w.status, List.of()).contains(to)) {
@@ -260,6 +259,7 @@ public class WaybillController {
                 }
                 w.status = to;
                 if (signedAt != null) w.signedAt = signedAt;
+                store.saveWaybill(w); // 同状态幂等早返回，不写库
             }
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("waybill_no", w.waybillNo);
@@ -275,7 +275,7 @@ public class WaybillController {
     public ResponseEntity<?> internalList() {
         List<Map<String, Object>> out = new ArrayList<>();
         synchronized (store.lock) {
-            for (BillingStore.Waybill w : store.waybills) { // 插入序 = id 升序，聚合口径与原版全表扫描一致
+            for (Waybill w : store.waybillsAsc()) { // 插入序 = id 升序，聚合口径与原版全表扫描一致
                 out.add(waybillJson(w, true));
             }
         }
@@ -297,9 +297,8 @@ public class WaybillController {
         }
         List<Map<String, Object>> out = new ArrayList<>();
         synchronized (store.lock) {
-            List<BillingStore.Waybill> copy = new ArrayList<>(store.waybills);
-            copy.sort((a, b2) -> Long.compare(b2.id, a.id)); // ORDER BY w.id DESC
-            for (BillingStore.Waybill w : copy) {
+            List<Waybill> copy = store.waybillsDesc(); // ORDER BY w.id DESC
+            for (Waybill w : copy) {
                 if (ownId != null && !ownId.equals(w.customerId)) continue;
                 if ("customer".equals(role) && ownId == null) continue;
                 out.add(waybillJson(w, true));
@@ -308,7 +307,7 @@ public class WaybillController {
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
 
-    private static Map<String, Object> waybillJson(BillingStore.Waybill w, boolean withOrder) {
+    private static Map<String, Object> waybillJson(Waybill w, boolean withOrder) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", w.id);
         m.put("waybill_no", w.waybillNo);

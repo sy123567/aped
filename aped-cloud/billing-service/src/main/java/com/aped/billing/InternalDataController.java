@@ -27,7 +27,7 @@ public class InternalDataController {
     public ResponseEntity<?> bills() {
         List<Map<String, Object>> out = new ArrayList<>();
         synchronized (store.lock) {
-            for (BillingStore.Bill b : store.bills) {
+            for (Bill b : store.billsAsc()) {
                 Map<String, Object> m = new LinkedHashMap<>();
                 m.put("id", b.id);
                 m.put("bill_no", b.billNo);

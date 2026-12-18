@@ -31,7 +31,7 @@ public final class DispatchStore {
 
     public record Flight(String flightNo, String dep, String arr, String etd, String atd) {}
 
-    /** 航班种子（db.js 原样；对外列表按 flight_no 排序，同原版 ORDER BY flight_no）。 */
+    /** 航班种子（db.js 原样；FlightStore 启动时表空才播进库，对外列表按 flight_no 排序，同原版 ORDER BY flight_no）。 */
     public static final List<Flight> FLIGHTS = List.of(
             new Flight("MU5101", "杭州萧山", "上海虹桥", "08:20", "09:15"),
             new Flight("CA1832", "杭州萧山", "北京首都", "10:40", "13:05"),

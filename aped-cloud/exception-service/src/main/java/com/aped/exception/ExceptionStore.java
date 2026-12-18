@@ -2,18 +2,19 @@ package com.aped.exception;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 异常件内存数据（对应原版 exceptions 表）+ 轨迹事件日志（对应原版 events 表中
- * 由异常/理赔流程写出的部分：异常登记/异常关闭/理赔受理/理赔驳回/理赔赔付）。
- * 批次 4 已落内部创建接口（派送异常转异常件，写入方在 task-service）；
- * 批次 5 补齐异常查询/定责试算/关闭与理赔联动所需的事件留痕。
- * 全量轨迹（下单/揽收/中转/签收等由其他服务写出的事件）归批次 6 track-service 统一，
- * 本日志只承载 claim.js 口径内写出的事件，与批次 4 口径一致。
+ * 异常件数据层（落库版，2026-12-08）：原内存 List + AtomicLong 改为 MySQL 库
+ *（spring-boot-starter-data-jpa + MySQL，库 aped_exception，重启不丢）。
+ * 对外形态不变：ID 由库自增（重启后继续递增，不再从 1 重排）；列表 id 倒序；
+ * createdAt/closedAt 仍为 "yyyy-MM-dd HH:mm:ss" 字符串。
+ * 种子：db.js 里 exceptions 表无种子行，表空时不播种（与 notify-service 同口径）。
+ * 本地事件日志（events 表的本服务子集）同样落库：track 不可用时详情与安检兜底的
+ * 降级读源重启后仍在；全量轨迹仍归 track-service，详情优先读 track 的逻辑不动。
+ * ClaimEngine 是只读的，不动；异常登记/关闭的状态链、定责试算口径一字不动。
  */
 @Component
 public class ExceptionStore {
@@ -30,60 +31,85 @@ public class ExceptionStore {
         return v;
     }
 
-    static final class ExceptionRow {
-        long id;
-        String waybillNo;
-        String type;      // 拒收/破损/丢失
-        String photos;
-        String descText;
-        String status;    // 待处理/待审批/已理赔/已关闭
-        String createdAt;
-        String closedAt;
-        String severity;  // 原版列默认 '中度'
+    static final Object lock = new Object();
+
+    private final ExceptionRepository exceptions;
+    private final ExceptionEventRepository events;
+
+    public ExceptionStore(ExceptionRepository exceptions, ExceptionEventRepository events) {
+        this.exceptions = exceptions;
+        this.events = events;
     }
 
-    /** 对应原版 events 表一行（waybill_no/order_no/node/desc_text/created_at）。 */
-    static final class EventRow {
-        long id;
-        String waybillNo;
-        String orderNo;
-        String node;
-        String descText;
-        String createdAt;
+    /* ---------------- 异常单 ---------------- */
+
+    /** 异常列表（ORDER BY id DESC）；waybillNo 为空时返回全部。 */
+    public List<ExceptionRecord> list(String waybillNo) {
+        if (waybillNo == null || waybillNo.isEmpty()) {
+            return exceptions.findAllByOrderByIdDesc();
+        }
+        return exceptions.findByWaybillNoOrderByIdDesc(waybillNo);
     }
 
-    final List<ExceptionRow> exceptions = new ArrayList<>();
-    final List<EventRow> events = new ArrayList<>();
-    private final AtomicLong seq = new AtomicLong(0);
-    private final AtomicLong eventSeq = new AtomicLong(0);
-    final Object lock = new Object();
-
-    long nextId() {
-        return seq.incrementAndGet();
+    /** 异常单全量，插入序 = id 升序（内部接口聚合用）。 */
+    public List<ExceptionRecord> listAll() {
+        return exceptions.findAllByOrderByIdAsc();
     }
 
-    ExceptionRow byId(long id) {
-        for (ExceptionRow r : exceptions) if (r.id == id) return r;
-        return null;
+    public ExceptionRecord byId(long id) {
+        return exceptions.findById(id).orElse(null);
     }
+
+    /** 登记异常单：status='待处理'、severity 默认 '中度'、photos/closed_at 为空（原版默认值）。 */
+    @Transactional
+    public ExceptionRecord create(String waybillNo, String type, String photos, String descText) {
+        ExceptionRecord r = new ExceptionRecord();
+        r.setWaybillNo(waybillNo);
+        r.setType(type);
+        r.setPhotos(photos == null ? "" : photos);
+        r.setDescText(descText == null ? "" : descText);
+        r.setStatus("待处理");
+        r.setCreatedAt(now());
+        r.setClosedAt(null);
+        r.setSeverity("中度");
+        return exceptions.save(r);
+    }
+
+    /** 回写异常单（关闭/理赔回写的状态、severity、closed_at 变更）。 */
+    @Transactional
+    public ExceptionRecord save(ExceptionRecord r) {
+        return exceptions.save(r);
+    }
+
+    /** 补偿删除：登记后推运单状态失败时整单回滚（等价原版事务回滚语义）。 */
+    @Transactional
+    public void deleteById(long id) {
+        exceptions.deleteById(id);
+    }
+
+    /* ---------------- 本地轨迹事件日志 ---------------- */
 
     /** 对应 helpers.event()：写一条轨迹事件（须在 lock 内调用）。 */
-    EventRow addEvent(String waybillNo, String node, String descText) {
-        EventRow e = new EventRow();
-        e.id = eventSeq.incrementAndGet();
-        e.waybillNo = waybillNo == null ? "" : waybillNo;
-        e.orderNo = null;
-        e.node = node;
-        e.descText = descText;
-        e.createdAt = now();
-        events.add(e);
-        return e;
+    @Transactional
+    public ExceptionEvent addEvent(String waybillNo, String node, String descText) {
+        return addEvent(waybillNo, node, descText, null);
+    }
+
+    /** 同上，带 order_no（理赔流程写事件时用；异常登记/关闭时 order_no 为空）。 */
+    @Transactional
+    public ExceptionEvent addEvent(String waybillNo, String node, String descText, String orderNo) {
+        ExceptionEvent e = new ExceptionEvent();
+        e.setWaybillNo(waybillNo == null ? "" : waybillNo);
+        e.setOrderNo(orderNo);
+        e.setNode(node);
+        e.setDescText(descText);
+        e.setCreatedAt(now());
+        return events.save(e);
     }
 
     /** 某运单的全部事件（ORDER BY id，同原版详情查询）。 */
-    List<EventRow> eventsOf(String waybillNo) {
-        List<EventRow> out = new ArrayList<>();
-        for (EventRow e : events) if (waybillNo != null && waybillNo.equals(e.waybillNo)) out.add(e);
-        return out;
+    public List<ExceptionEvent> eventsOf(String waybillNo) {
+        if (waybillNo == null) return List.of();
+        return events.findByWaybillNoOrderByIdAsc(waybillNo);
     }
 }
