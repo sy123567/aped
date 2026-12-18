@@ -5,7 +5,14 @@
 set -u
 cd "$(dirname "$0")"
 source ~/workspace/tools/env.sh
-export JAVA_TOOL_OPTIONS="-Djava.net.preferIPv6Addresses=true -Xmx256m"
+# JVM 调优（见 docs/jvm-tuning.md）：堆大小与 GC 参数由环境变量控制，便于压测对比。
+#   APED_XMX       堆上限，默认 256m（本机 14 个 JVM 同跑的实测值）
+#   APED_GC_OPTS   追加的 GC 参数，如 "-XX:MaxGCPauseMillis=100 -XX:G1NewSizePercent=30"
+#   APED_GC_LOG    GC 日志开关，默认 1（-Xlog:gc*，写 logs/gc/<服务>-gc.log，轮转 10×20m）；设 0 关闭
+#   APED_ONLY      只启动指定服务（空格分隔，eureka 恒启动）。本机 8GB 内存跑满 14 个 JVM + MySQL + JMeter
+#                  会触发 OOM killer（实测压测中杀过 gateway/order-service），压测时只起被测链路上的服务，例如：
+#                  APED_ONLY="auth-service order-service customer-service rate-service billing-service dispatch-service task-service notify-service gateway-service"
+export JAVA_TOOL_OPTIONS="-Djava.net.preferIPv6Addresses=true -Xmx${APED_XMX:-256m}"
 mkdir -p logs
 
 # 0) MySQL 预检（2026-12-08 起 12 个业务服务都要连库）：3306 连不上直接报错，
@@ -17,7 +24,13 @@ fi
 
 start() {
   local mod="$1"
-  (setsid nohup java -jar "$mod/target/$mod-1.0.0.jar" > "logs/$mod.log" 2>&1 &)
+  local gc=""
+  if [ "${APED_GC_LOG:-1}" = "1" ]; then
+    mkdir -p logs/gc
+    gc="-Xlog:gc*:file=logs/gc/$mod-gc.log:time,uptime,level,tags:filecount=10,filesize=20m"
+  fi
+  # shellcheck disable=SC2086
+  (setsid nohup java $gc ${APED_GC_OPTS:-} -jar "$mod/target/$mod-1.0.0.jar" > "logs/$mod.log" 2>&1 &)
   echo "started $mod"
 }
 
@@ -32,23 +45,28 @@ for i in $(seq 1 60); do
   if [ "$i" = 60 ]; then echo "eureka 启动超时，看 logs/eureka-server.log"; exit 1; fi
 done
 
-# 2) 其余 13 个并行拉起
-for m in auth-service order-service customer-service rate-service billing-service \
+# 2) 其余服务并行拉起（默认 13 个；APED_ONLY 指定子集时只起这些）
+ALL_SERVICES="auth-service order-service customer-service rate-service billing-service \
          dispatch-service task-service exception-service claim-service \
-         track-service report-service notify-service gateway-service; do
+         track-service report-service notify-service gateway-service"
+# shellcheck disable=SC2086
+for m in ${APED_ONLY:-$ALL_SERVICES}; do
   start "$m"
 done
+EXPECTED=$(echo ${APED_ONLY:-$ALL_SERVICES} | wc -w)
 
-# 3) 等全部注册到 Eureka（12 服务 + 网关 = 13 个应用），并用 /api/health 预热网关负载均衡缓存
-for i in $(seq 1 100); do
+# 3) 等全部注册到 Eureka（应用数 = EXPECTED），并用 /api/health 预热网关负载均衡缓存
+# 注意：本机 CPU 弱，服务逐个启动要 8-10 分钟；本循环最多等 15 分钟，超时也别直接判死刑——
+# 服务仍在后台继续注册，稍后再查 /api/health（2026-12-08 两次实测都出现“等待注册超时”后 1-2 分钟内补齐）。
+for i in $(seq 1 300); do
   sleep 3
-  n=$(curl -s -m 3 http://localhost:8761/eureka/apps | grep -c "<name>")
+  n=$(curl -s -m 3 http://localhost:8761/eureka/apps | grep "<name>" | grep -vc MyOwn)
   h=$(curl -s -m 3 http://localhost:8080/api/health | grep -o '"services"' | wc -l)
-  if [ "$n" -ge 13 ] && [ "$h" -ge 1 ]; then
+  if [ "$n" -ge "$EXPECTED" ] && [ "$h" -ge 1 ]; then
     echo "all registered ($n apps) after $((i * 3))s"
     break
   fi
-  if [ "$i" = 100 ]; then echo "等待注册超时（当前 $n 个应用），看 logs/ 下各服务日志"; exit 1; fi
+  if [ "$i" = 300 ]; then echo "等待注册超时（当前 $n/$EXPECTED 个应用），看 logs/ 下各服务日志"; exit 1; fi
 done
 
 echo "OK: 网关入口 http://localhost:8080/api （健康检查 /api/health，登录 /api/auth/login）"

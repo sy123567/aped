@@ -1,0 +1,48 @@
+== auth-service-gc.log ==
+  GC 事件行数: 7  暂停次数: 1
+  暂停 ms: 平均 0.19  最大 0.19  P50 0.19  P90 0.19  P99 0.19  总停顿 0 ms
+  GC 后堆占用: 首 46 MB  末 46 MB  变化 +0 MB
+  暂停明细: logs/gc/auth-service-gc.log.pauses.csv
+== billing-service-gc.log ==
+  GC 事件行数: 2  暂停次数: 0
+  暂停 ms: 平均 0.00  最大 0.00  P50 0.00  P90 0.00  P99 0.00  总停顿 0 ms
+  暂停明细: logs/gc/billing-service-gc.log.pauses.csv
+== customer-service-gc.log ==
+  GC 事件行数: 4  暂停次数: 0
+  暂停 ms: 平均 0.00  最大 0.00  P50 0.00  P90 0.00  P99 0.00  总停顿 0 ms
+  暂停明细: logs/gc/customer-service-gc.log.pauses.csv
+== dispatch-service-gc.log ==
+  GC 事件行数: 12  暂停次数: 1
+  暂停 ms: 平均 85.76  最大 85.76  P50 85.76  P90 85.76  P99 85.76  总停顿 86 ms
+  GC 后堆占用: 首 41 MB  末 41 MB  变化 +0 MB
+  暂停明细: logs/gc/dispatch-service-gc.log.pauses.csv
+== eureka-server-gc.log ==
+  GC 事件行数: 12  暂停次数: 1
+  暂停 ms: 平均 21.02  最大 21.02  P50 21.02  P90 21.02  P99 21.02  总停顿 21 ms
+  GC 后堆占用: 首 38 MB  末 38 MB  变化 +0 MB
+  暂停明细: logs/gc/eureka-server-gc.log.pauses.csv
+== gateway-service-gc.log ==
+  GC 事件行数: 2943  暂停次数: 225
+  暂停 ms: 平均 37.76  最大 181.23  P50 13.63  P90 93.56  P99 167.98  总停顿 8495 ms
+  GC 后堆占用: 首 34 MB  末 31 MB  变化 -3 MB
+  暂停明细: logs/gc/gateway-service-gc.log.pauses.csv
+== notify-service-gc.log ==
+  GC 事件行数: 124  暂停次数: 9
+  暂停 ms: 平均 101.66  最大 202.07  P50 99.91  P90 202.07  P99 202.07  总停顿 915 ms
+  GC 后堆占用: 首 37 MB  末 38 MB  变化 +1 MB
+  暂停明细: logs/gc/notify-service-gc.log.pauses.csv
+== order-service-gc.log ==
+  GC 事件行数: 2933  暂停次数: 227
+  暂停 ms: 平均 30.46  最大 169.72  P50 10.52  P90 86.89  P99 113.57  总停顿 6915 ms
+  GC 后堆占用: 首 46 MB  末 43 MB  变化 -3 MB
+  暂停明细: logs/gc/order-service-gc.log.pauses.csv
+== rate-service-gc.log ==
+  GC 事件行数: 2283  暂停次数: 177
+  暂停 ms: 平均 39.79  最大 263.36  P50 14.36  P90 95.59  P99 199.95  总停顿 7043 ms
+  GC 后堆占用: 首 40 MB  末 36 MB  变化 -4 MB
+  暂停明细: logs/gc/rate-service-gc.log.pauses.csv
+== task-service-gc.log ==
+  GC 事件行数: 53  暂停次数: 5
+  暂停 ms: 平均 28.92  最大 103.18  P50 16.11  P90 103.18  P99 103.18  总停顿 145 ms
+  GC 后堆占用: 首 42 MB  末 48 MB  变化 +6 MB
+  暂停明细: logs/gc/task-service-gc.log.pauses.csv

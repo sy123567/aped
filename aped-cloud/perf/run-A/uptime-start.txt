@@ -1,0 +1,10 @@
+auth-service 534.823
+billing-service 307.603
+customer-service 264.007
+dispatch-service 243.492
+eureka-server 414.452
+gateway-service 535.699
+notify-service 232.502
+order-service 536.708
+rate-service 272.192
+task-service 280.068

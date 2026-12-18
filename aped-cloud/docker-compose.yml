@@ -1,6 +1,6 @@
 # aped-cloud 一键部署（Docker Compose）
 # 用法（在 aped-cloud/ 目录下）：
-#   docker compose up --build -d     # 首次构建镜像并启动全部 18 个容器
+#   docker compose up --build -d     # 首次构建镜像并启动全部 17 个容器
 #   docker compose ps                # 看各容器状态（都要 healthy / running）
 #   docker compose logs -f gateway-service   # 看某个服务的日志
 #   docker compose down              # 停掉并删容器（数据卷保留，下次 up 数据还在）
@@ -40,7 +40,9 @@ services:
       MYSQL_ROOT_PASSWORD: root123
       MYSQL_DATABASE: aped_auth
     ports:
-      - "3306:3306"
+      # 宿主机端口可配：本机 3306 已被占用时，用 MYSQL_PORT=3307 docker compose up -d；
+      # 容器内端口始终是 3306（各服务连 mysql:3306，不受这个变量影响）。
+      - "${MYSQL_PORT:-3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
       - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro

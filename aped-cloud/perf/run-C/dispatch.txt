@@ -1,0 +1,4 @@
+登录 OK
+批量派单 10 单：4235 ms，assigned=10
+并发派单 4 路×5 单：总耗时 1665 ms，成功 4 路，失败 0 路，共派单 20
+{"batch30ms":"见上","concurrentWallMs":1665,"okRoutes":4,"failRoutes":0,"assigned":20}

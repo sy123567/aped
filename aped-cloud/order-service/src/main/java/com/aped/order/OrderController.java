@@ -7,6 +7,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ThreadLocalRandom;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -38,9 +40,6 @@ public class OrderController {
     private final NotifyClient notifyClient;
     private final TaskClient taskClient;
     private final OrderStore store;
-
-    /** 下单编号生成 + 入库的互斥锁（与原版 synchronized 块同口径，保证并发下单不重号）。 */
-    private final Object lock = new Object();
 
     public OrderController(RateClient rateClient, TrackClient trackClient,
                            NotifyClient notifyClient, TaskClient taskClient, OrderStore store) {
@@ -216,9 +215,11 @@ public class OrderController {
         if (est == null) return degraded();
         est.remove("promise_hours");
 
-        Map<String, Object> order;
-        synchronized (lock) {
-            // 订单号生成 + 入库在同一锁内（与原版同口径）；计数改为数库里当日行数（见 OrderStore.nextOrderNo）
+        // 并发下单不再用全局锁串行化：订单号由“当日计数 + 1”生成，order_no 列有唯一约束；
+        // 两个线程同时算出同一号时，后入库的撞唯一约束、重新计数再试（最多 20 次，带随机退避打散重试节奏）。
+        // jstack 实测：10 并发下单时 7 个线程阻塞在旧的 synchronized (lock) 上（见 docs/jvm-tuning.md）。
+        Map<String, Object> order = null;
+        for (int attempt = 0; attempt < 20 && order == null; attempt++) {
             String orderNo = store.nextOrderNo();
             Order entity = new Order();
             entity.setOrderNo(orderNo);
@@ -236,7 +237,22 @@ public class OrderController {
             entity.setAreaNote(area.note());
             entity.setCancelReason(null);
             entity.setCancelledAt(null);
-            order = OrderStore.toMap(store.save(entity));
+            try {
+                order = OrderStore.toMap(store.save(entity));
+            } catch (DataIntegrityViolationException e) {
+                // 撞号：另一线程已先入库同一订单号；随机退避后重新计数再试
+                if (attempt < 19) {
+                    try {
+                        Thread.sleep(ThreadLocalRandom.current().nextInt(5, 50));
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        }
+        if (order == null) {
+            return fail("下单繁忙，请稍后重试", HttpStatus.SERVICE_UNAVAILABLE);
         }
 
         // 轨迹「下单受理」+ 通知记录（原版在下单事务内写 event；微服务版旁路 best-effort）

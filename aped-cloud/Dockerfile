@@ -9,8 +9,11 @@ ARG MODULE=eureka-server
 FROM maven:3.9.11-eclipse-temurin-21 AS build
 ARG MODULE
 WORKDIR /src
-COPY pom.xml ./
-COPY ${MODULE}/ ./${MODULE}/
+# 必须 COPY . .（整个上下文），不能只拷父 pom + 当前模块——
+# 父 pom 的 <modules> 列了全部 14 个模块，Maven 读父 pom 时要求各模块目录都存在，
+# 只拷一个模块会报子模块不存在、构建失败（2026-12-09 宋研 Windows 实测，Docker Desktop 28.3.2）。
+# 不需要的东西由 .dockerignore 排除（target/、logs/、perf/ 原始压测数据等），上下文保持精简。
+COPY . ./
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -pl ${MODULE} -am package -DskipTests -B
 
