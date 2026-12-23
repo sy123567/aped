@@ -83,6 +83,10 @@ docker compose down -v           # 连数据卷一起删（恢复全新状态，
 2. **Java 走 IPv4 回环会卡死**：本沙箱 IPv4 loopback 连接能建立但数据被丢弃，Eureka 客户端会卡在 “Getting all instance registry info”。解法：所有 JVM 带 `-Djava.net.preferIPv6Addresses=true`，且各服务 `application.yml` 里 Eureka 地址用 `http://localhost:8761/eureka/`（不要写 127.0.0.1），实例 hostname 用 localhost。
 3. 服务启动慢（本机 CPU 弱，单个约 30–45 秒），验收脚本要留足等待。
 
+## 下单容量改造
+
+第 0 步契约（容量口径、8 位订单号、可选 `Idempotency-Key`、同步接口兼容）见 `docs/order-capacity-step0.md`。
+
 ## 进度
 
 见 `PROGRESS.md`（分批验收记录）。总计划：`~/workspace/your_files/aped_SpringCloud全量迁移_实施计划.md`。

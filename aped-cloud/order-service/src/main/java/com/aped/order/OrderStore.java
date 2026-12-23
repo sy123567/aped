@@ -84,16 +84,16 @@ public class OrderStore {
     }
 
     /**
-     * 对应 helpers.js nextNo('SO','orders','order_no')：SO + yymmdd + 5 位流水（按当日已有单量续编）。
-     * 计数从“数内存行”改成“数库里行”：先数当日前缀行数 +1，再逐一跳过已占用的单号（与原版同一规则）。
-     * 调用方须在锁内先调本方法再调 save，保证并发下单不重号（与原版 synchronized 块同口径）。
+     * 订单号：SO + yymmdd + 8 位日流水（第 0 步由 5 位加长，覆盖日百万单，见 docs/order-capacity-step0.md）。
+     * 仍按当日前缀行数 +1 续编，并跳过已占用号；旧库里的 5 位流水单号保持可读。
+     * 并发下单靠 order_no 唯一约束 + 调用方重试，第 1 步再换成原子发号。
      */
     public String nextOrderNo() {
         String base = "SO" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyMMdd"));
         long n = repo.countByOrderNoStartingWith(base) + 1;
         String no;
         while (true) {
-            no = base + String.format("%05d", n);
+            no = base + String.format("%08d", n);
             if (!repo.existsByOrderNo(no)) return no;
             n++;
         }

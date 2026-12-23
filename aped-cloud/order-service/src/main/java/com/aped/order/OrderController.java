@@ -40,14 +40,17 @@ public class OrderController {
     private final NotifyClient notifyClient;
     private final TaskClient taskClient;
     private final OrderStore store;
+    private final OrderIdempotencyService idempotency;
 
     public OrderController(RateClient rateClient, TrackClient trackClient,
-                           NotifyClient notifyClient, TaskClient taskClient, OrderStore store) {
+                           NotifyClient notifyClient, TaskClient taskClient, OrderStore store,
+                           OrderIdempotencyService idempotency) {
         this.rateClient = rateClient;
         this.trackClient = trackClient;
         this.notifyClient = notifyClient;
         this.taskClient = taskClient;
         this.store = store;
+        this.idempotency = idempotency;
     }
 
     /* ---------------- 轨迹/通知旁路写入（best-effort，失败不阻断主流程） ---------------- */
@@ -91,7 +94,7 @@ public class OrderController {
 
     /* ---------------- 身份（网关注入） ---------------- */
 
-    private record Identity(String role, Long customerId) {}
+    private record Identity(String role, Long customerId, String userId) {}
 
     private Identity identity(HttpServletRequest req) {
         String role = req.getHeader("X-User-Role");
@@ -101,7 +104,9 @@ public class OrderController {
         if (cid != null && !cid.isBlank() && !"null".equals(cid)) {
             try { custId = Long.valueOf(cid); } catch (NumberFormatException ignored) { /* 保持 null */ }
         }
-        return new Identity(role, custId);
+        String uid = req.getHeader("X-User-Id");
+        if (uid == null || uid.isBlank() || "null".equals(uid)) uid = "unknown";
+        return new Identity(role, custId, uid);
     }
 
     private static ResponseEntity<Map<String, Object>> fail(String msg, HttpStatus status) {
@@ -208,11 +213,30 @@ public class OrderController {
         OrderData.AreaResult area = OrderData.checkArea(recvAddr);
         if (!area.supported()) return fail(area.note(), HttpStatus.BAD_REQUEST);
 
+        String idemKey = http.getHeader("Idempotency-Key");
+        if (idemKey != null) idemKey = idemKey.trim();
+        boolean useIdem = idemKey != null && !idemKey.isEmpty();
+        if (useIdem) {
+            if (!idempotency.validKey(idemKey)) {
+                return fail("Idempotency-Key 格式无效", HttpStatus.BAD_REQUEST);
+            }
+            OrderIdempotencyService.Gate gate = idempotency.enter(idn.userId(), idemKey, idempotency.hashBody(body));
+            if (gate instanceof OrderIdempotencyService.Gate.Reject r) {
+                return fail(r.error(), r.status());
+            }
+            if (gate instanceof OrderIdempotencyService.Gate.Replay replay) {
+                return ResponseEntity.ok(Map.of("ok", true, "data", replay.data()));
+            }
+        }
+
         OrderData.CustomerInfo cust = OrderData.customer(customerId);
         Map<String, Object> rateReq = rateRequest(body, recvAddr, cust == null ? null : cust.monthly());
         if (!hasWeight) rateReq.put("weight", 1); // 原版：weight ?? 1
         Map<String, Object> est = quoteViaRate(rateReq);
-        if (est == null) return degraded();
+        if (est == null) {
+            if (useIdem) idempotency.abort(idn.userId(), idemKey);
+            return degraded();
+        }
         est.remove("promise_hours");
 
         // 并发下单不再用全局锁串行化：订单号由“当日计数 + 1”生成，order_no 列有唯一约束；
@@ -252,6 +276,7 @@ public class OrderController {
             }
         }
         if (order == null) {
+            if (useIdem) idempotency.abort(idn.userId(), idemKey);
             return fail("下单繁忙，请稍后重试", HttpStatus.SERVICE_UNAVAILABLE);
         }
 
@@ -272,6 +297,7 @@ public class OrderController {
         data.put("zone_label", est.get("zone_label"));
         data.put("items", est.get("items"));
         data.put("area_note", area.note());
+        if (useIdem) idempotency.complete(idn.userId(), idemKey, data);
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
