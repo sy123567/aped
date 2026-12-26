@@ -18,6 +18,12 @@ public interface WaybillRepository extends JpaRepository<Waybill, Long> {
 
     Optional<Waybill> findByOrderNo(String orderNo);
 
+    Optional<Waybill> findByOrderId(Long orderId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select w from Waybill w where w.orderId = :orderId")
+    Optional<Waybill> findByOrderIdForUpdate(@Param("orderId") Long orderId);
+
     List<Waybill> findAllByOrderByIdDesc();
 
     List<Waybill> findAllByOrderByIdAsc();

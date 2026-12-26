@@ -548,12 +548,25 @@ public class TaskController {
         wbReq.put("height", numOr0(body.get("height")));
         wbReq.put("pack", truthy(body.get("pack")));
 
+        TaskWriteTx.ClaimedPickup claimed;
+        try {
+            claimed = writes.claimPickup(task.getId());
+        } catch (TaskWriteTx.Conflict e) {
+            return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
+        }
+        if (claimed == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
+        task = claimed.task();
+
         Map<String, Object> wb;
         try {
             Map<String, Object> resp = billingClient.createWaybill(wbReq);
             wb = dataMap(resp);
-            if (wb == null) return degraded("计费服务");
+            if (wb == null) {
+                writes.revertPickup(task.getId(), claimed.previousStatus());
+                return degraded("计费服务");
+            }
         } catch (FeignException e) {
+            writes.revertPickup(task.getId(), claimed.previousStatus());
             // billing 侧 rate 降级时返回 503 degraded 体，原样透传
             if (e.status() == 503) {
                 String err = feignError(e);
@@ -565,15 +578,9 @@ public class TaskController {
             }
             return degraded("计费服务");
         } catch (Exception e) {
+            writes.revertPickup(task.getId(), claimed.previousStatus());
             return degraded("计费服务");
         }
-
-        try {
-            task = writes.markPickedUp(task.getId());
-        } catch (TaskWriteTx.Conflict e) {
-            return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
-        }
-        if (task == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
         try {
             setOrderStatus(task.getOrderId(), "已揽收");
         } catch (Down d) {
@@ -878,7 +885,13 @@ public class TaskController {
         if (signWay == null) signWay = "本人签收";
 
         String signedAt = TaskStore.now();
-        // 先推运单，再在锁内重校验本地任务，避免签收与派送异常互相覆盖。
+        // 先在本地任务行锁里决出胜者，只有签收成功才改运单。
+        try {
+            t = writes.signDelivery(id, signer, signWay, signedAt);
+        } catch (TaskWriteTx.Conflict e) {
+            return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
+        }
+        if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
         try {
             Map<String, Object> st = new LinkedHashMap<>();
             st.put("to", "已签收");
@@ -889,12 +902,6 @@ public class TaskController {
         } catch (Down d) {
             return degraded(d.service);
         }
-        try {
-            t = writes.signDelivery(id, signer, signWay, signedAt);
-        } catch (TaskWriteTx.Conflict e) {
-            return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
-        }
-        if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
         // 轨迹「收件地址」：原版在签收事务内按 promise_time 判超时标注（取运单失败则不标注）
         String late = "";
         try {

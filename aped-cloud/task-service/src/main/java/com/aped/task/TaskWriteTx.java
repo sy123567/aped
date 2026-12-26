@@ -67,8 +67,11 @@ public class TaskWriteTx {
         return store.savePickup(t);
     }
 
+    public record ClaimedPickup(PickupTask task, String previousStatus) {}
+
+    /** 锁内确认可揽收并占成已揽收，之后才允许创建运单。 */
     @Transactional
-    public PickupTask markPickedUp(long id) {
+    public ClaimedPickup claimPickup(long id) {
         PickupTask t = store.lockPickup(id);
         if (t == null) return null;
         if ("已揽收".equals(t.getStatus())) {
@@ -77,8 +80,24 @@ public class TaskWriteTx {
         if (!"已接单".equals(t.getStatus()) && !"待接单".equals(t.getStatus())) {
             throw new Conflict("任务状态为「" + t.getStatus() + "」，不能揽收");
         }
+        String previous = t.getStatus();
         t.setStatus("已揽收");
-        return store.savePickup(t);
+        return new ClaimedPickup(store.savePickup(t), previous);
+    }
+
+    /** 运单创建失败时把本请求占住的已揽收回退，便于重试。 */
+    @Transactional
+    public void revertPickup(long id, String previousStatus) {
+        PickupTask t = store.lockPickup(id);
+        if (t == null || !"已揽收".equals(t.getStatus())) return;
+        t.setStatus(previousStatus);
+        store.savePickup(t);
+    }
+
+    @Transactional
+    public PickupTask markPickedUp(long id) {
+        ClaimedPickup claimed = claimPickup(id);
+        return claimed == null ? null : claimed.task();
     }
 
     @Transactional

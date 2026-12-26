@@ -1,6 +1,9 @@
 package com.aped.task;
 
 import jakarta.annotation.PostConstruct;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
@@ -54,6 +57,9 @@ public class TaskStore {
     private final PickupTaskRepository pickupRepo;
     private final DeliveryTaskRepository deliveryRepo;
     private final TransitLogRepository transitRepo;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public TaskStore(EmployeeRepository employeeRepo, RoutingHubRepository hubRepo,
                      PickupTaskRepository pickupRepo, DeliveryTaskRepository deliveryRepo,
@@ -119,7 +125,9 @@ public class TaskStore {
     }
 
     public PickupTask lockPickup(long id) {
-        return pickupRepo.findForUpdate(id).orElse(null);
+        PickupTask t = pickupRepo.findForUpdate(id).orElse(null);
+        if (t != null) entityManager.refresh(t, LockModeType.PESSIMISTIC_WRITE);
+        return t;
     }
 
     public List<PickupTask> lockPickupsByOrder(long orderId) {
@@ -143,7 +151,9 @@ public class TaskStore {
     }
 
     public DeliveryTask lockDelivery(long id) {
-        return deliveryRepo.findForUpdate(id).orElse(null);
+        DeliveryTask t = deliveryRepo.findForUpdate(id).orElse(null);
+        if (t != null) entityManager.refresh(t, LockModeType.PESSIMISTIC_WRITE);
+        return t;
     }
 
     public List<DeliveryTask> lockDeliveriesByWaybill(String waybillNo) {

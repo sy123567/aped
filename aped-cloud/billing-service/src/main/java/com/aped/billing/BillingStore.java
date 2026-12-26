@@ -122,6 +122,16 @@ public class BillingStore {
         return waybillRepo.findByWaybillNo(no).orElse(null);
     }
 
+    Waybill waybillByOrderId(Long orderId) {
+        if (orderId == null) return null;
+        return waybillRepo.findByOrderId(orderId).orElse(null);
+    }
+
+    Waybill lockWaybillByOrderId(Long orderId) {
+        if (orderId == null) return null;
+        return waybillRepo.findByOrderIdForUpdate(orderId).orElse(null);
+    }
+
     Waybill lockWaybill(String no) {
         return waybillRepo.findByWaybillNoForUpdate(no).orElse(null);
     }

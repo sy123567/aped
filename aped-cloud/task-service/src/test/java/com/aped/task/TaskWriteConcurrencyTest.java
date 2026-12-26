@@ -70,6 +70,23 @@ class TaskWriteConcurrencyTest {
     }
 
     @Test
+    void concurrentClaimPickupOnlyOneWins() throws Exception {
+        PickupTask created = writes.assignPickup(1003L, 2L);
+        writes.acceptPickup(created.getId());
+        AtomicInteger ok = new AtomicInteger();
+        runConcurrent(8, () -> {
+            try {
+                writes.claimPickup(created.getId());
+                ok.incrementAndGet();
+            } catch (TaskWriteTx.Conflict ignored) {
+            }
+        });
+        assertEquals(1, ok.get());
+        String status = jdbc.queryForObject("SELECT status FROM pickup_tasks WHERE id=?", String.class, created.getId());
+        assertEquals("已揽收", status);
+    }
+
+    @Test
     void acceptAndRollbackCannotBothWin() throws Exception {
         PickupTask created = writes.assignPickup(1002L, 2L);
         AtomicInteger acceptOk = new AtomicInteger();

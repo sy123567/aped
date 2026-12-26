@@ -54,11 +54,19 @@ public class WaybillController {
 
     /* ---------------- 生成运单并计费（createWaybillForOrder 的服务间版本） ---------------- */
 
+    @Transactional
     @PostMapping("/internal/waybills")
     public ResponseEntity<?> create(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
 
         Long orderId = asLong(body.get("orderId"));
+        if (orderId != null) {
+            Waybill existing = store.lockWaybillByOrderId(orderId);
+            if (existing == null) existing = store.waybillByOrderId(orderId);
+            if (existing != null) {
+                return ResponseEntity.ok(Map.of("ok", true, "data", createdWaybillData(existing)));
+            }
+        }
         Long customerId = asLong(body.get("customerId"));
         String destAddr = asString(body.get("destAddr"));
         if (destAddr == null) destAddr = asString(body.get("recvAddr"));
@@ -141,7 +149,15 @@ public class WaybillController {
         w.signedAt = null;
         w.feeSnapshot = snapshotJson;
         w.destZone = asString(fee.get("zone"));
-        store.saveWaybill(w); // ID 由库自增
+        try {
+            store.saveWaybill(w); // ID 由库自增
+        } catch (org.springframework.dao.DataIntegrityViolationException e) {
+            Waybill raced = orderId == null ? null : store.waybillByOrderId(orderId);
+            if (raced != null) {
+                return ResponseEntity.ok(Map.of("ok", true, "data", createdWaybillData(raced)));
+            }
+            throw e;
+        }
 
         // 返回对应原版 createWaybillForOrder 的返回对象
         Map<String, Object> data = new LinkedHashMap<>();
@@ -155,6 +171,40 @@ public class WaybillController {
         data.put("volWeight", fee.get("volWeight"));
         data.put("dims", fee.get("dims"));
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
+    }
+
+    /** 重复揽收返回已有运单，字段与首次创建成功响应一致。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> createdWaybillData(Waybill w) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("waybill_no", w.waybillNo);
+        data.put("fee", BillingStore.num(w.fee));
+        data.put("detail", w.feeDetail);
+        data.put("promise_time", w.promiseTime);
+        Object items = null;
+        Object chargeKg = null;
+        Object volWeight = null;
+        Object dims = null;
+        Object zone = w.destZone;
+        if (w.feeSnapshot != null && !w.feeSnapshot.isBlank()) {
+            try {
+                Map<String, Object> snap = objectMapper.readValue(w.feeSnapshot, Map.class);
+                items = snap.get("items");
+                chargeKg = snap.get("chargeKg");
+                volWeight = snap.get("volWeight");
+                dims = snap.get("dims");
+                if (snap.get("zone") != null) zone = snap.get("zone");
+            } catch (Exception e) {
+                org.slf4j.LoggerFactory.getLogger(WaybillController.class)
+                        .warn("运单快照解析失败 waybill={}: {}", w.waybillNo, e.toString());
+            }
+        }
+        data.put("items", items);
+        data.put("zone", zone);
+        data.put("chargeKg", chargeKg);
+        data.put("volWeight", volWeight);
+        data.put("dims", dims);
+        return data;
     }
 
     /** 调 rate 试算；降级/异常/格式不对返回 null。 */
