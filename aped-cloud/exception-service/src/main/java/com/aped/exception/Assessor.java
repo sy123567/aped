@@ -30,9 +30,7 @@ public class Assessor {
     /** 异常单不存在返回 null（调用方转 404）。severity/photos 为 null 时走原版默认链。 */
     public Map<String, Object> assessForException(long exceptionId, String severity, String photos) {
         ExceptionRecord ex;
-        synchronized (store.lock) {
-            ex = store.byId(exceptionId);
-        }
+        ex = store.byId(exceptionId);
         if (ex == null) return null;
 
         Map<String, Object> w = null;
@@ -60,8 +58,9 @@ public class Assessor {
         try {
             Map<String, Object> data = ExJson.dataMap(taskClient.securityPassed(waybillNo));
             if (data != null && Boolean.TRUE.equals(data.get("security_passed"))) return true;
-        } catch (Exception ignored) {
-            // task 不可用时落到 events 兜底口径
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(Assessor.class)
+                    .warn("task 安检判定不可用，改走轨迹兜底: {}", e.toString());
         }
         // 原版兜底口径：events 描述含「安检」即视为已过安检（批次 6 起查 track 全量轨迹）
         java.util.List<Map<String, Object>> trackEvents = events.trackEventsOf(waybillNo);
@@ -70,10 +69,8 @@ public class Assessor {
                 if (e.get("desc_text") instanceof String d && d.contains("安检")) return true;
             }
         }
-        synchronized (store.lock) {
-            for (ExceptionEvent e : store.eventsOf(waybillNo)) {
-                if (e.getDescText() != null && e.getDescText().contains("安检")) return true;
-            }
+        for (ExceptionEvent e : store.eventsOf(waybillNo)) {
+            if (e.getDescText() != null && e.getDescText().contains("安检")) return true;
         }
         return false;
     }

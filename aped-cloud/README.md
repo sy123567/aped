@@ -48,14 +48,14 @@ bash stop-all.sh
 入口与约定：
 
 - 正式入口：`http://localhost:8080/api/**`（与原版 server.js 的 `/api` 挂载一一对应，如登录 `POST /api/auth/login`、健康检查 `GET /api/health`）；前端沿用 `/api` 前缀零改动即可接入（dev 时把 vite proxy 的 target 指向 8080）。
-- 调试入口保留：`GET http://localhost:8080/gw/<服务名>/ping`。
+- `/gw/<服务>/**` 调试路由已移除，避免绕过 `/api` 角色门直达服务。
 - 账号与原版一致（admin/dispatch/courier/claims/finance/ops + 客户 zhangsan/lisi/wangwu，初始密码 123456）。
 - 冷启动慢：14 个 JVM 并发启动单个最长约 150–250 秒，start-all.sh 已含注册等待；启动后先看 `/api/health` 返回 5 个业务域再使用。
 - 数据存 MySQL（2026-12-08 起，不再是内存）：12 个业务服务各连一个库（aped_auth / aped_customer / aped_order / aped_rate / aped_billing / aped_dispatch / aped_task / aped_exception / aped_claim / aped_track / aped_report / aped_notify），重启不丢。本地跑之前先保证 MySQL 在 3306 上（见下方 Docker 一节只起 mysql+redis，或自己装 MySQL 后建库）；token 黑名单与 pwdv 放 Redis（6379）。
 
 ## Docker 一键部署（2026-12-08）
 
-不用本地装 JDK/Maven/MySQL/Redis，一条命令拉起全部 17 个容器：MySQL 8.0（12 个业务库，首次启动自动建库建账号，见 `docker/mysql/init.sql`）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 http://localhost:15672，账号 aped/aped123；目前没有服务向它发消息，先把中间件位子占好，供后续消息接入）+ Eureka + 网关 + 12 个微服务。
+不用本地装 JDK/Maven/MySQL/Redis，一条命令拉起全部 17 个容器：MySQL 8.0（12 个业务库，首次启动自动建库建账号，见 `docker/mysql/init.sql`）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 http://localhost:15672，账号 aped/aped123；轨迹与通知经各服务本地 Outbox 投递，带 publisher confirm、消费幂等、重试与死信队列）+ Eureka + 网关 + 12 个微服务。
 
 ```bash
 cd aped-cloud
@@ -70,8 +70,9 @@ docker compose down              # 停掉并删容器（数据卷保留，下次
 docker compose down -v           # 连数据卷一起删（恢复全新状态，慎用）
 ```
 
-- 只起中间件、服务本地跑也行：`docker compose up -d mysql redis rabbitmq`，再 `bash start-all.sh`（start-all.sh 会先预检 3306 连不上就报错）。
-- 端口：网关 8080，Eureka 8761，各服务 8100–8111，MySQL 3306（宿主机端口可用 `MYSQL_PORT` 改，如本机 3306 被占用时 `MYSQL_PORT=3307 docker compose up -d`；容器内仍是 3306），Redis 6379，RabbitMQ 5672/15672。
+- 只起中间件、服务本地跑也行：`docker compose up -d mysql redis rabbitmq`，再 `bash start-all.sh`（会预检 3306 / 5672；未设置 `MYSQL_PASSWORD` / `APED_JWT_SECRET` / `APED_INTERNAL_TOKEN` 时使用本地默认值并打印警告）。
+- 端口：默认只把网关 8080 作为业务入口暴露到宿主机。业务服务 8100–8111 只在 compose 内网互通，避免绕过网关直连伪造身份。MySQL 3306（宿主机端口可用 `MYSQL_PORT` 改）、Redis 6379、RabbitMQ 5672/15672 仍暴露，便于本机工具连接；生产部署应再收紧。Eureka 8761 默认不暴露，需要看板时在 compose 里自行打开。
+- 密钥：`application.yml` 不再内置 JWT / 内部令牌 / 数据库口令默认值，必须由环境变量注入。compose 里写的是本地演示值，可用 `APED_JWT_SECRET` / `APED_INTERNAL_TOKEN` 覆盖。
 - 账号：admin / 123456（其余角色账号与原版一致）。
 - 镜像构建：`Dockerfile` 多阶段构建（Maven 打包 + JRE 运行），用 BuildKit 缓存挂载共享 Maven 本地库；各服务用同一个 Dockerfile，只换 `--build-arg MODULE=<服务名>`。构建上下文必须用 `COPY . .`（父 pom 的 `<modules>` 列了全部 14 个模块，只拷父 pom + 当前模块会报子模块不存在、构建失败，2026-12-09 Windows 实测）；不需要的东西由 `.dockerignore` 排除（target/、logs/、perf/ 原始压测数据等）。
 - 鉴权与对账测试（不连 MySQL/Redis，Mockito 替身，见 `auth-service/src/test/.../AuthPasswordTest.java` 与 `claim-service/src/test/.../ClaimReconcilerScheduleTest.java`）：改密码后旧 token 立即失效（pwdv 校验）、新密码登录成功、旧密码登录失败、原密码错误/新密码过短被拒、退出登录后旧 token 进黑名单；定时对账 `scheduled()` 每轮跑完更新上轮汇总、`/internal/reconcile/run` 与 `/last` 两个内部接口返回一致。跑法：`mvn -pl auth-service,claim-service -am test -Dtest='AuthPasswordTest,ClaimReconcilerTest,ClaimReconcilerScheduleTest' -DfailIfNoTests=false`（既有 `ClaimReconcilerTest` 19 个用例覆盖对账决策全分支）。
@@ -86,6 +87,8 @@ docker compose down -v           # 连数据卷一起删（恢复全新状态，
 ## 下单容量改造
 
 第 0 步契约（容量口径、8 位订单号、可选 `Idempotency-Key`、同步接口兼容）见 `docs/order-capacity-step0.md`。幂等作用域为 JWT `uid` + 接口范围 + 键，不信任客户端 `X-User-Id`。落单与幂等完成同事务，超时接管后旧请求凭 `owner_token` 作废。
+
+第 1 步：订单号改为 `order_no_seq` 号段表发号（`Asia/Shanghai` 日切，`SO + yyMMdd + 8 位流水`），不再 `COUNT + 1` 撞号重试。
 
 ## 进度
 

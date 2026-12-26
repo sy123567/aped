@@ -48,6 +48,14 @@ public class ClaimStore {
         return repo.findById(id).orElse(null);
     }
 
+    public Claim lockById(long id) {
+        return repo.findForUpdate(id).orElse(null);
+    }
+
+    public Claim activeByException(long exceptionId) {
+        return repo.findByActiveExceptionId(exceptionId).orElse(null);
+    }
+
     public List<Claim> byException(long exceptionId) {
         return repo.findByExceptionIdOrderByIdDesc(exceptionId);
     }

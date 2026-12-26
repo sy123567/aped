@@ -118,6 +118,14 @@ public class TaskStore {
         return pickupRepo.findById(id).orElse(null);
     }
 
+    public PickupTask lockPickup(long id) {
+        return pickupRepo.findForUpdate(id).orElse(null);
+    }
+
+    public List<PickupTask> lockPickupsByOrder(long orderId) {
+        return pickupRepo.findByOrderIdForUpdate(orderId);
+    }
+
     @Transactional
     public PickupTask savePickup(PickupTask t) {
         return pickupRepo.save(t);
@@ -132,6 +140,14 @@ public class TaskStore {
 
     public DeliveryTask deliveryById(long id) {
         return deliveryRepo.findById(id).orElse(null);
+    }
+
+    public DeliveryTask lockDelivery(long id) {
+        return deliveryRepo.findForUpdate(id).orElse(null);
+    }
+
+    public List<DeliveryTask> lockDeliveriesByWaybill(String waybillNo) {
+        return deliveryRepo.findByWaybillNoForUpdate(waybillNo);
     }
 
     @Transactional

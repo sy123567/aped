@@ -10,4 +10,6 @@ public interface EventRepository extends JpaRepository<Event, Long> {
     List<Event> findByOrderNoOrderByIdAsc(String orderNo);
 
     List<Event> findByWaybillNoOrOrderNoOrderByIdAsc(String waybillNo, String orderNo);
+
+    boolean existsByEventId(String eventId);
 }

@@ -7,7 +7,7 @@
 #   docker compose down -v           # 连数据卷一起删（恢复全新状态，慎用）
 #
 # 包含：MySQL 8.0（12 个业务库）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 15672，
-# 目前没有服务向它发消息，先把中间件位子占好，供后续消息接入）+ Eureka + 网关 + 12 个微服务。
+# 轨迹/通知经各服务 Outbox 投递到 RabbitMQ）+ Eureka + 网关 + 12 个微服务。
 # 各服务通过环境变量连中间件（见各服务 application.yml 的 ${MYSQL_HOST} / ${REDIS_HOST} 占位）；
 # Eureka 注册地址与实例主机名同样由环境变量覆盖，容器之间用服务名互相访问。
 # 镜像构建用 BuildKit 缓存挂载共享 Maven 本地库，多服务构建不用重复下载依赖。
@@ -95,8 +95,9 @@ services:
     container_name: aped-eureka
     environment:
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8761:8761"
+    # 默认不把 Eureka 暴露到宿主机；需要看板时取消下一行注释：
+    # ports:
+    #   - "8761:8761"
     depends_on: {}
     healthcheck:
       test: ["CMD-SHELL", "timeout 2 bash -c 'exec 3<>/dev/tcp/127.0.0.1/8761'"]
@@ -115,6 +116,7 @@ services:
     environment:
       REDIS_HOST: redis
       REDIS_PORT: 6379
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: gateway-service
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
@@ -144,14 +146,18 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       REDIS_HOST: redis
       REDIS_PORT: 6379
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: auth-service
       PORT: 8100
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8100:8100"
 
   order-service:
     <<: *common-service
@@ -166,12 +172,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: order-service
       PORT: 8101
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8101:8101"
 
   customer-service:
     <<: *common-service
@@ -186,12 +196,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: customer-service
       PORT: 8102
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8102:8102"
 
   rate-service:
     <<: *common-service
@@ -206,12 +220,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: rate-service
       PORT: 8103
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8103:8103"
 
   billing-service:
     <<: *common-service
@@ -226,12 +244,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: billing-service
       PORT: 8104
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8104:8104"
 
   dispatch-service:
     <<: *common-service
@@ -246,12 +268,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: dispatch-service
       PORT: 8105
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8105:8105"
 
   task-service:
     <<: *common-service
@@ -266,12 +292,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: task-service
       PORT: 8106
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8106:8106"
 
   exception-service:
     <<: *common-service
@@ -286,12 +316,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: exception-service
       PORT: 8107
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8107:8107"
 
   claim-service:
     <<: *common-service
@@ -306,12 +340,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: claim-service
       PORT: 8108
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8108:8108"
 
   track-service:
     <<: *common-service
@@ -326,12 +364,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: track-service
       PORT: 8109
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8109:8109"
 
   report-service:
     <<: *common-service
@@ -346,12 +388,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: report-service
       PORT: 8110
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8110:8110"
 
   notify-service:
     <<: *common-service
@@ -366,12 +412,16 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
+      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USER: aped
+      RABBITMQ_PASSWORD: aped123
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: notify-service
       PORT: 8111
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
-    ports:
-      - "8111:8111"
 
 volumes:
   mysql-data:

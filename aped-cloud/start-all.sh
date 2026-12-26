@@ -15,10 +15,29 @@ source ~/workspace/tools/env.sh
 export JAVA_TOOL_OPTIONS="-Djava.net.preferIPv6Addresses=true -Xmx${APED_XMX:-256m}"
 mkdir -p logs
 
-# 0) MySQL 预检（2026-12-08 起 12 个业务服务都要连库）：3306 连不上直接报错，
-# 别等 14 个 JVM 逐个崩。只起中间件：bash docker compose up -d mysql redis（见 README 的 Docker 一节）。
+# 本地默认值只在未设置时启用，并打印警告；生产必须显式注入，不会从 application.yml 悄悄回退。
+if [ -z "${MYSQL_PASSWORD:-}" ]; then
+  export MYSQL_PASSWORD=123456
+  echo "警告：未设置 MYSQL_PASSWORD，使用本地默认值" >&2
+fi
+if [ -z "${APED_JWT_SECRET:-}" ]; then
+  export APED_JWT_SECRET=aped-local-dev-jwt-secret-change-me-32b
+  echo "警告：未设置 APED_JWT_SECRET，使用本地默认值" >&2
+fi
+if [ -z "${APED_INTERNAL_TOKEN:-}" ]; then
+  export APED_INTERNAL_TOKEN=aped-local-internal-token
+  echo "警告：未设置 APED_INTERNAL_TOKEN，使用本地默认值" >&2
+fi
+export RABBITMQ_USER="${RABBITMQ_USER:-aped}"
+export RABBITMQ_PASSWORD="${RABBITMQ_PASSWORD:-aped123}"
+
+# 0) MySQL / RabbitMQ 预检：库与轨迹通知投递都依赖它们。
 if ! (exec 3<>/dev/tcp/127.0.0.1/3306) 2>/dev/null; then
-  echo "MySQL 未启动（localhost:3306 连不上）。先拉起中间件：bash docker compose up -d mysql redis" >&2
+  echo "MySQL 未启动（localhost:3306 连不上）。先拉起中间件：docker compose up -d mysql redis rabbitmq" >&2
+  exit 1
+fi
+if ! (exec 3<>/dev/tcp/127.0.0.1/5672) 2>/dev/null; then
+  echo "RabbitMQ 未启动（localhost:5672 连不上）。先拉起中间件：docker compose up -d mysql redis rabbitmq" >&2
   exit 1
 fi
 

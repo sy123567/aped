@@ -1,23 +1,28 @@
 package com.aped.order;
 
+import com.aped.common.outbox.OutboxWriter;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
  * 下单落库事务：先确认仍持有 owner_token，再插入订单并把幂等标成 DONE。
- * 令牌已失效则整单回滚，避免迟到请求覆盖接管者的结果。
+ * 轨迹 / 通知写入同一事务的 outbox，提交后由 publisher 投递。
  */
 @Service
 public class OrderPlaceTx {
 
     private final OrderRepository orders;
     private final OrderIdempotencyService idempotency;
+    private final OutboxWriter outbox;
 
-    public OrderPlaceTx(OrderRepository orders, OrderIdempotencyService idempotency) {
+    public OrderPlaceTx(OrderRepository orders, OrderIdempotencyService idempotency,
+                        ObjectProvider<OutboxWriter> outbox) {
         this.orders = orders;
         this.idempotency = idempotency;
+        this.outbox = outbox.getIfAvailable();
     }
 
     @Transactional
@@ -38,6 +43,13 @@ public class OrderPlaceTx {
         data.put("area_note", quoteFields.get("area_note"));
         if (idemUserId != null && idemKey != null) {
             idempotency.completeOwned(idemUserId, endpoint, idemKey, ownerToken, saved.getId(), data);
+        }
+        if (outbox != null) {
+            String desc = quoteFields.get("event_desc") == null ? "" : String.valueOf(quoteFields.get("event_desc"));
+            outbox.enqueueTrack("", saved.getOrderNo(), "下单受理", desc);
+            String recipient = saved.getCustomerId() == null ? null : "customer:" + saved.getCustomerId();
+            outbox.enqueueNotify("order_created", saved.getOrderNo(),
+                    "新订单 " + saved.getOrderNo() + " 已受理，等待派单", recipient);
         }
         return data;
     }

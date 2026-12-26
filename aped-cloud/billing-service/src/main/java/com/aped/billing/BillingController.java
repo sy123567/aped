@@ -5,8 +5,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -75,7 +77,10 @@ public class BillingController {
                     && data.get("customer") instanceof Map<?, ?> cust) {
                 return (Map<String, Object>) cust;
             }
-        } catch (Exception ignored) { /* 落到种子兜底 */ }
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(BillingController.class)
+                    .warn("customer-service 不可用，回落本地种子: {}", e.toString());
+        }
         BillingStore.Cust seed = BillingStore.seedCustomer(id);
         if (seed == null) return null;
         Map<String, Object> m = new LinkedHashMap<>();
@@ -100,7 +105,10 @@ public class BillingController {
                 }
                 return map;
             }
-        } catch (Exception ignored) { /* 落到种子兜底 */ }
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(BillingController.class)
+                    .warn("customer-service 列表不可用，回落本地种子: {}", e.toString());
+        }
         for (BillingStore.Cust c : BillingStore.CUSTOMER_SEED) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("id", c.id());
@@ -162,18 +170,17 @@ public class BillingController {
         boolean own = "customer".equals(idn.role());
         Map<Long, Map<String, Object>> custs = customerMap();
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            List<Bill> copy = store.billsDesc(); // ORDER BY b.id DESC
-            for (Bill b : copy) {
-                if (own && (idn.customerId() == null || idn.customerId() != b.customerId)) continue;
-                out.add(billJson(b, custs.get(b.customerId), true));
-            }
+        List<Bill> copy = store.billsDesc(); // ORDER BY b.id DESC
+        for (Bill b : copy) {
+            if (own && (idn.customerId() == null || idn.customerId() != b.customerId)) continue;
+            out.add(billJson(b, custs.get(b.customerId), true));
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
 
     /* ---------------- 月结出账 ---------------- */
 
+    @Transactional
     @PostMapping("/billing/generate")
     public ResponseEntity<?> generate(@RequestBody(required = false) Map<String, Object> b,
                                       HttpServletRequest req) {
@@ -195,61 +202,63 @@ public class BillingController {
             return fail("该客户未开通月结协议", HttpStatus.BAD_REQUEST);
         }
 
-        synchronized (store.lock) {
-            // 幂等：同客户同账期已有账单直接拒绝（原版靠 dup 查询，语义照搬）
-            for (Bill exist : store.billsAsc()) {
-                if (exist.customerId == customerId && exist.period.equals(period)) {
-                    return fail("该账期已生成账单 " + exist.billNo + "，请勿重复出账", HttpStatus.BAD_REQUEST);
-                }
-            }
-            // 该账期内已签收的计费运单（原版 JOIN orders 取 customer_id；快照已冗余 customer_id）
-            List<Waybill> rows = new ArrayList<>();
-            for (Waybill w : store.waybillsAsc()) {
-                if (w.customerId != null && w.customerId == customerId
-                        && w.createdAt != null && w.createdAt.startsWith(period)
-                        && "已签收".equals(w.status)) {
-                    rows.add(w);
-                }
-            }
-            if (rows.isEmpty()) return fail("该账期内没有已签收的计费运单", HttpStatus.BAD_REQUEST);
-
-            double amount = 0;
-            for (Waybill w : rows) amount += w.fee;
-            amount = BillingStore.round2(amount);
-
-            List<String> nos = store.billNos();
-            String billNo = store.nextNo("BILL", 4, nos);
-
-            Bill bill = new Bill();
-            bill.billNo = billNo;
-            bill.customerId = customerId;
-            bill.period = period;
-            bill.amount = amount;
-            bill.itemCount = rows.size();
-            bill.status = "待确认";
-            bill.createdAt = BillingStore.now();
-            bill.paidAmount = 0;
-            bill.receiptCount = 0;
-            store.saveBill(bill); // ID 由库自增，save 后回填，明细用 bill.id 归属
-
-            for (Waybill w : rows) {
-                BillItem it = new BillItem();
-                it.billId = bill.id;
-                it.waybillNo = w.waybillNo;
-                it.product = w.product == null ? "" : w.product;
-                it.fee = w.fee;
-                it.signedAt = w.signedAt;
-                it.frozen = 0;
-                store.saveItem(it);
-            }
-
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("bill_no", billNo);
-            data.put("amount", BillingStore.num(amount));
-            data.put("item_count", rows.size());
-            data.put("bill_id", bill.id);
-            return ResponseEntity.ok(Map.of("ok", true, "data", data));
+        // 幂等：同客户同账期已有账单直接拒绝；并发靠 uk_bills_customer_period
+        Bill exist = store.billByCustomerPeriod(customerId, period);
+        if (exist != null) {
+            return fail("该账期已生成账单 " + exist.billNo + "，请勿重复出账", HttpStatus.BAD_REQUEST);
         }
+        // 该账期内已签收的计费运单（原版 JOIN orders 取 customer_id；快照已冗余 customer_id）
+        List<Waybill> rows = new ArrayList<>();
+        for (Waybill w : store.waybillsAsc()) {
+            if (w.customerId != null && w.customerId == customerId
+                    && w.createdAt != null && w.createdAt.startsWith(period)
+                    && "已签收".equals(w.status)) {
+                rows.add(w);
+            }
+        }
+        if (rows.isEmpty()) return fail("该账期内没有已签收的计费运单", HttpStatus.BAD_REQUEST);
+
+        double amount = 0;
+        for (Waybill w : rows) amount += w.fee;
+        amount = BillingStore.round2(amount);
+
+        String billNo = store.nextBillNo();
+
+        Bill bill = new Bill();
+        bill.billNo = billNo;
+        bill.customerId = customerId;
+        bill.period = period;
+        bill.amount = amount;
+        bill.itemCount = rows.size();
+        bill.status = "待确认";
+        bill.createdAt = BillingStore.now();
+        bill.paidAmount = 0;
+        bill.receiptCount = 0;
+        try {
+            store.saveBill(bill); // ID 由库自增，save 后回填，明细用 bill.id 归属
+        } catch (DataIntegrityViolationException e) {
+            Bill raced = store.billByCustomerPeriod(customerId, period);
+            String no = raced == null ? "" : raced.billNo;
+            return fail("该账期已生成账单 " + no + "，请勿重复出账", HttpStatus.BAD_REQUEST);
+        }
+
+        for (Waybill w : rows) {
+            BillItem it = new BillItem();
+            it.billId = bill.id;
+            it.waybillNo = w.waybillNo;
+            it.product = w.product == null ? "" : w.product;
+            it.fee = w.fee;
+            it.signedAt = w.signedAt;
+            it.frozen = 0;
+            store.saveItem(it);
+        }
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("bill_no", billNo);
+        data.put("amount", BillingStore.num(amount));
+        data.put("item_count", rows.size());
+        data.put("bill_id", bill.id);
+        return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     /* ---------------- 账单详情 ---------------- */
@@ -258,34 +267,33 @@ public class BillingController {
     public ResponseEntity<?> detail(@PathVariable long id, HttpServletRequest req) {
         Identity idn = identity(req);
         if (idn == null) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
-        synchronized (store.lock) {
-            Bill bill = store.billById(id);
-            if (bill == null) return fail("账单不存在", HttpStatus.NOT_FOUND);
-            if ("customer".equals(idn.role())
-                    && (idn.customerId() == null || idn.customerId() != bill.customerId)) {
-                return fail("只能查看自己的账单", HttpStatus.FORBIDDEN);
-            }
-            Map<String, Object> cust = customerOf(bill.customerId);
-            List<Map<String, Object>> itemList = new ArrayList<>();
-            double frozenSum = 0;
-            for (BillItem i : store.itemsOf(bill.id)) {
-                itemList.add(itemJson(i));
-                if (i.frozen == 1) frozenSum += i.fee;
-            }
-            List<Map<String, Object>> receiptList = new ArrayList<>();
-            for (Receipt r : store.receiptsOf(bill.id)) receiptList.add(receiptJson(r));
-
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("bill", billJson(bill, cust, false));
-            data.put("items", itemList);
-            data.put("receipts", receiptList);
-            data.put("frozen_amount", BillingStore.num(BillingStore.round2(frozenSum)));
-            return ResponseEntity.ok(Map.of("ok", true, "data", data));
+        Bill bill = store.billById(id);
+        if (bill == null) return fail("账单不存在", HttpStatus.NOT_FOUND);
+        if ("customer".equals(idn.role())
+                && (idn.customerId() == null || idn.customerId() != bill.customerId)) {
+            return fail("只能查看自己的账单", HttpStatus.FORBIDDEN);
         }
+        Map<String, Object> cust = customerOf(bill.customerId);
+        List<Map<String, Object>> itemList = new ArrayList<>();
+        double frozenSum = 0;
+        for (BillItem i : store.itemsOf(bill.id)) {
+            itemList.add(itemJson(i));
+            if (i.frozen == 1) frozenSum += i.fee;
+        }
+        List<Map<String, Object>> receiptList = new ArrayList<>();
+        for (Receipt r : store.receiptsOf(bill.id)) receiptList.add(receiptJson(r));
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("bill", billJson(bill, cust, false));
+        data.put("items", itemList);
+        data.put("receipts", receiptList);
+        data.put("frozen_amount", BillingStore.num(BillingStore.round2(frozenSum)));
+        return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     /* ---------------- 冻结/解冻明细 ---------------- */
 
+    @Transactional
     @PostMapping("/billing/items/{id}/freeze")
     public ResponseEntity<?> freeze(@PathVariable long id,
                                     @RequestBody(required = false) Map<String, Object> b,
@@ -293,35 +301,34 @@ public class BillingController {
         Identity idn = identity(req);
         ResponseEntity<Map<String, Object>> denied = requireFinance(idn);
         if (denied != null) return denied;
-        synchronized (store.lock) {
-            BillItem item = store.itemById(id);
+            BillItem item = store.lockItem(id);
             if (item == null) return fail("明细不存在", HttpStatus.NOT_FOUND);
-            Bill bill = store.billById(item.billId);
-            if (bill != null && "已结清".equals(bill.status)) {
-                return fail("账单已结清，不能再冻结/解冻明细", HttpStatus.BAD_REQUEST);
-            }
-            // 原版：req.body?.frozen === false 才解冻，其余（含缺省）都冻结
-            int frozen = (b != null && Boolean.FALSE.equals(b.get("frozen"))) ? 0 : 1;
-            item.frozen = frozen;
-            store.saveItem(item); // 先落库，重算才读到新冻结态
-            double sum = 0;
-            for (BillItem i : store.itemsOf(item.billId)) {
-                if (i.frozen == 0) sum += i.fee;
-            }
-            bill.amount = BillingStore.round2(sum);
-            store.saveBill(bill);
-
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("bill_id", bill.id);
-            data.put("amount", BillingStore.num(bill.amount));
-            data.put("frozen", frozen == 1);
-            data.put("waybill_no", item.waybillNo);
-            return ResponseEntity.ok(Map.of("ok", true, "data", data));
+            Bill bill = store.lockBill(item.billId);
+        if (bill != null && "已结清".equals(bill.status)) {
+            return fail("账单已结清，不能再冻结/解冻明细", HttpStatus.BAD_REQUEST);
         }
+        // 原版：req.body?.frozen === false 才解冻，其余（含缺省）都冻结
+        int frozen = (b != null && Boolean.FALSE.equals(b.get("frozen"))) ? 0 : 1;
+        item.frozen = frozen;
+        store.saveItem(item); // 先落库，重算才读到新冻结态
+        double sum = 0;
+        for (BillItem i : store.itemsOf(item.billId)) {
+            if (i.frozen == 0) sum += i.fee;
+        }
+        bill.amount = BillingStore.round2(sum);
+        store.saveBill(bill);
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("bill_id", bill.id);
+        data.put("amount", BillingStore.num(bill.amount));
+        data.put("frozen", frozen == 1);
+        data.put("waybill_no", item.waybillNo);
+        return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     /* ---------------- 回款核销 ---------------- */
 
+    @Transactional
     @PostMapping("/billing/settle")
     public ResponseEntity<?> settle(@RequestBody(required = false) Map<String, Object> b,
                                     HttpServletRequest req) {
@@ -329,51 +336,49 @@ public class BillingController {
         ResponseEntity<Map<String, Object>> denied = requireFinance(idn);
         if (denied != null) return denied;
         Map<String, Object> body = b == null ? Map.of() : b;
-        synchronized (store.lock) {
             Long billId = asLong(body.get("id"));
-            Bill bill = billId == null ? null : store.billById(billId);
-            if (bill == null) return fail("账单不存在", HttpStatus.NOT_FOUND);
-            if ("已结清".equals(bill.status)) return fail("该账单已结清", HttpStatus.BAD_REQUEST);
+            Bill bill = billId == null ? null : store.lockBill(billId);
+        if (bill == null) return fail("账单不存在", HttpStatus.NOT_FOUND);
+        if ("已结清".equals(bill.status)) return fail("该账单已结清", HttpStatus.BAD_REQUEST);
 
-            double remain = BillingStore.round2(bill.amount - bill.paidAmount);
-            // 原版：amount ?? paid（旧前端字段名）；缺省/空串 → 按待收余额全额核销
-            Object raw = body.get("amount") != null ? body.get("amount") : body.get("paid");
-            double paid;
-            if (raw == null || (raw instanceof String s && s.isEmpty())) {
-                paid = remain;
-            } else {
-                Double p = asDouble(raw);
-                if (p == null || !(p > 0)) return fail("核销金额须大于 0", HttpStatus.BAD_REQUEST);
-                paid = p;
-            }
-            if (paid > remain + 1e-6) {
-                return fail("核销金额不能超过待收余额 ¥" + BillingStore.fmt(remain), HttpStatus.BAD_REQUEST);
-            }
-
-            double nextPaid = BillingStore.round2(bill.paidAmount + paid);
-            String status = nextPaid >= bill.amount - 1e-6 ? "已结清" : "部分核销";
-
-            Receipt r = new Receipt();
-            r.billId = bill.id;
-            r.amount = paid;
-            r.paidAt = BillingStore.now();
-            String voucher = asString(body.get("voucher"));
-            r.voucher = voucher == null ? "" : voucher;
-            String operator = asString(body.get("operator"));
-            r.operator = operator == null ? "财务" : operator;
-            store.saveReceipt(r);
-
-            bill.paidAmount = nextPaid;
-            bill.receiptCount += 1;
-            bill.status = status;
-            store.saveBill(bill);
-
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("status", status);
-            data.put("paid_amount", BillingStore.num(nextPaid));
-            data.put("remaining", BillingStore.num(BillingStore.round2(bill.amount - nextPaid)));
-            return ResponseEntity.ok(Map.of("ok", true, "data", data));
+        double remain = BillingStore.round2(bill.amount - bill.paidAmount);
+        // 原版：amount ?? paid（旧前端字段名）；缺省/空串 → 按待收余额全额核销
+        Object raw = body.get("amount") != null ? body.get("amount") : body.get("paid");
+        double paid;
+        if (raw == null || (raw instanceof String s && s.isEmpty())) {
+            paid = remain;
+        } else {
+            Double p = asDouble(raw);
+            if (p == null || !(p > 0)) return fail("核销金额须大于 0", HttpStatus.BAD_REQUEST);
+            paid = p;
         }
+        if (paid > remain + 1e-6) {
+            return fail("核销金额不能超过待收余额 ¥" + BillingStore.fmt(remain), HttpStatus.BAD_REQUEST);
+        }
+
+        double nextPaid = BillingStore.round2(bill.paidAmount + paid);
+        String status = nextPaid >= bill.amount - 1e-6 ? "已结清" : "部分核销";
+
+        Receipt r = new Receipt();
+        r.billId = bill.id;
+        r.amount = paid;
+        r.paidAt = BillingStore.now();
+        String voucher = asString(body.get("voucher"));
+        r.voucher = voucher == null ? "" : voucher;
+        String operator = asString(body.get("operator"));
+        r.operator = operator == null ? "财务" : operator;
+        store.saveReceipt(r);
+
+        bill.paidAmount = nextPaid;
+        bill.receiptCount += 1;
+        bill.status = status;
+        store.saveBill(bill);
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("status", status);
+        data.put("paid_amount", BillingStore.num(nextPaid));
+        data.put("remaining", BillingStore.num(BillingStore.round2(bill.amount - nextPaid)));
+        return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     /* ---------------- 核销流水 ---------------- */
@@ -384,9 +389,7 @@ public class BillingController {
         if (idn == null) return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
         // 照原版：不校验账单归属（客户也能查任意账单流水），差异已在 PROGRESS 注明
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            for (Receipt r : store.receiptsOf(id)) out.add(receiptJson(r));
-        }
+        for (Receipt r : store.receiptsOf(id)) out.add(receiptJson(r));
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
 

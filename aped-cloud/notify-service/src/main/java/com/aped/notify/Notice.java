@@ -38,6 +38,9 @@ public class Notice {
     @Column(name = "is_read")
     private boolean read;
 
+    @Column(name = "event_id", unique = true)
+    private String eventId;
+
     public long getId() {
         return id;
     }
@@ -92,5 +95,13 @@ public class Notice {
 
     public void setRead(boolean read) {
         this.read = read;
+    }
+
+    public String getEventId() {
+        return eventId;
+    }
+
+    public void setEventId(String eventId) {
+        this.eventId = eventId;
     }
 }

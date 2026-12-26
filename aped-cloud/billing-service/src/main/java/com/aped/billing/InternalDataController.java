@@ -26,21 +26,19 @@ public class InternalDataController {
     @GetMapping("/internal/bills")
     public ResponseEntity<?> bills() {
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            for (Bill b : store.billsAsc()) {
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", b.id);
-                m.put("bill_no", b.billNo);
-                m.put("customer_id", b.customerId);
-                m.put("period", b.period);
-                m.put("amount", BillingStore.num(b.amount));
-                m.put("item_count", b.itemCount);
-                m.put("status", b.status);
-                m.put("created_at", b.createdAt);
-                m.put("paid_amount", BillingStore.num(b.paidAmount));
-                m.put("receipt_count", b.receiptCount);
-                out.add(m);
-            }
+        for (Bill b : store.billsAsc()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", b.id);
+            m.put("bill_no", b.billNo);
+            m.put("customer_id", b.customerId);
+            m.put("period", b.period);
+            m.put("amount", BillingStore.num(b.amount));
+            m.put("item_count", b.itemCount);
+            m.put("status", b.status);
+            m.put("created_at", b.createdAt);
+            m.put("paid_amount", BillingStore.num(b.paidAmount));
+            m.put("receipt_count", b.receiptCount);
+            out.add(m);
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }

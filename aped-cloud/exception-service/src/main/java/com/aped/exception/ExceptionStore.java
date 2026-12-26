@@ -60,6 +60,10 @@ public class ExceptionStore {
         return exceptions.findById(id).orElse(null);
     }
 
+    public ExceptionRecord lockById(long id) {
+        return exceptions.findForUpdate(id).orElse(null);
+    }
+
     /** 登记异常单：status='待处理'、severity 默认 '中度'、photos/closed_at 为空（原版默认值）。 */
     @Transactional
     public ExceptionRecord create(String waybillNo, String type, String photos, String descText) {

@@ -1,0 +1,8 @@
+CREATE TABLE IF NOT EXISTS flights (
+    flight_no VARCHAR(255) NOT NULL,
+    dep VARCHAR(255) NULL,
+    arr VARCHAR(255) NULL,
+    etd VARCHAR(255) NULL,
+    atd VARCHAR(255) NULL,
+    PRIMARY KEY (flight_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

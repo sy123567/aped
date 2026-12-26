@@ -27,9 +27,11 @@ public class OrderStore {
     }
 
     private final OrderRepository repo;
+    private final OrderNoAllocator allocator;
 
-    public OrderStore(OrderRepository repo) {
+    public OrderStore(OrderRepository repo, OrderNoAllocator allocator) {
         this.repo = repo;
+        this.allocator = allocator;
     }
 
     /** JSON 数值形态与 JS 一致：整数不带小数点（与原版 PricingNum.of 同口径）。 */
@@ -84,35 +86,48 @@ public class OrderStore {
     }
 
     /**
-     * 订单号：SO + yymmdd + 8 位日流水（第 0 步由 5 位加长，覆盖日百万单，见 docs/order-capacity-step0.md）。
-     * 仍按当日前缀行数 +1 续编，并跳过已占用号；旧库里的 5 位流水单号保持可读。
-     * 并发下单靠 order_no 唯一约束 + 调用方重试，第 1 步再换成原子发号。
+     * 订单号：SO + yymmdd + 8 位日流水（Asia/Shanghai 日切）。
+     * 第 1 步改为号段表发号，见 OrderNoAllocator。
      */
     public String nextOrderNo() {
-        String base = "SO" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyMMdd"));
-        long n = repo.countByOrderNoStartingWith(base) + 1;
-        String no;
-        while (true) {
-            no = base + String.format("%08d", n);
-            if (!repo.existsByOrderNo(no)) return no;
-            n++;
-        }
+        return allocator.next();
     }
 
-    /** 回写订单状态（原版为直接 UPDATE，无订单状态机校验）；返回更新后的行，未找到返回 null。 */
+    /**
+     * 条件回写状态：仅当当前状态等于 expected 时更新。
+     * 返回更新后的行；订单不存在返回 null；状态不匹配抛 IllegalStateException。
+     */
+    @Transactional
+    public Order setStatus(long id, String expected, String status) {
+        Order o = repo.findForUpdate(id).orElse(null);
+        if (o == null) return null;
+        if (expected != null && !expected.equals(o.getStatus())) {
+            throw new IllegalStateException("订单状态为「" + o.getStatus() + "」，不能变更为「" + status + "」");
+        }
+        o.setStatus(status);
+        return repo.save(o);
+    }
+
+    /** 兼容旧调用：不校验前置状态（内部接口已改为带 expected 的版本）。 */
     @Transactional
     public Order setStatus(long id, String status) {
-        Order o = repo.findById(id).orElse(null);
+        Order o = repo.findForUpdate(id).orElse(null);
         if (o == null) return null;
         o.setStatus(status);
         return repo.save(o);
     }
 
-    /** 客户取消：状态改为“已取消”并写取消原因与时间；返回更新后的行，未找到返回 null。 */
+    /** 客户取消：仅待派单/待揽收可取消。 */
     @Transactional
     public Order cancel(long id, String reason, String cancelledAt) {
-        Order o = repo.findById(id).orElse(null);
+        Order o = repo.findForUpdate(id).orElse(null);
         if (o == null) return null;
+        if ("已取消".equals(o.getStatus())) {
+            throw new IllegalStateException("该订单已取消");
+        }
+        if (!"待派单".equals(o.getStatus()) && !"待揽收".equals(o.getStatus())) {
+            throw new IllegalStateException("订单已" + o.getStatus() + "，不能取消");
+        }
         o.setStatus("已取消");
         o.setCancelReason(reason);
         o.setCancelledAt(cancelledAt);

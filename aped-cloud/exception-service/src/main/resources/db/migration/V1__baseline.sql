@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS exceptions (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    waybill_no VARCHAR(255) NULL,
+    type VARCHAR(255) NULL,
+    photos VARCHAR(255) NULL,
+    desc_text VARCHAR(255) NULL,
+    status VARCHAR(255) NULL,
+    created_at VARCHAR(255) NULL,
+    closed_at VARCHAR(255) NULL,
+    severity VARCHAR(255) NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS events (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    waybill_no VARCHAR(255) NULL,
+    order_no VARCHAR(255) NULL,
+    node VARCHAR(255) NULL,
+    desc_text VARCHAR(255) NULL,
+    created_at VARCHAR(255) NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

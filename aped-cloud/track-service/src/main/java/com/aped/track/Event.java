@@ -35,6 +35,10 @@ public class Event {
     @Column(name = "created_at")
     private String createdAt;
 
+    /** 消费幂等键；HTTP 内部写入可为空。 */
+    @Column(name = "event_id", unique = true)
+    private String eventId;
+
     public long getId() {
         return id;
     }
@@ -81,5 +85,13 @@ public class Event {
 
     public void setCreatedAt(String createdAt) {
         this.createdAt = createdAt;
+    }
+
+    public String getEventId() {
+        return eventId;
+    }
+
+    public void setEventId(String eventId) {
+        this.eventId = eventId;
     }
 }

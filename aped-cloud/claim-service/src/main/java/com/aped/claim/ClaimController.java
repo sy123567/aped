@@ -31,28 +31,19 @@ public class ClaimController {
     private final ClaimStore store;
     private final ExceptionClient exceptionClient;
     private final BillingClient billingClient;
-    private final NotifyClient notifyClient;
+    private final com.aped.common.outbox.OutboxWriter outbox;
 
     public ClaimController(ClaimStore store, ExceptionClient exceptionClient, BillingClient billingClient,
-                           NotifyClient notifyClient) {
+                           org.springframework.beans.factory.ObjectProvider<com.aped.common.outbox.OutboxWriter> outbox) {
         this.store = store;
         this.exceptionClient = exceptionClient;
         this.billingClient = billingClient;
-        this.notifyClient = notifyClient;
+        this.outbox = outbox.getIfAvailable();
     }
 
-    /** 通知旁路写入（批次 6）：best-effort，失败不阻断理赔主流程（计划矩阵口径）。 */
     private void writeNotify(String type, String refNo, String content) {
-        try {
-            Map<String, Object> n = new LinkedHashMap<>();
-            n.put("type", type);
-            n.put("ref_no", refNo);
-            n.put("content", content);
-            n.put("recipient", null);
-            notifyClient.create(n);
-        } catch (Exception ignored) {
-            // 通知为横切旁路
-        }
+        if (outbox == null) throw new IllegalStateException("Outbox 未启用，无法可靠写通知");
+        outbox.enqueueNotify(type, refNo, content, null);
     }
 
     private static ResponseEntity<Map<String, Object>> fail(String msg, HttpStatus status) {
@@ -112,9 +103,7 @@ public class ClaimController {
     @GetMapping("/claims")
     public ResponseEntity<?> list() {
         List<Claim> rows;
-        synchronized (store.lock) {
-            rows = new ArrayList<>(store.all());
-        }
+        rows = new ArrayList<>(store.all());
         rows.sort((a, b) -> Long.compare(b.getId(), a.getId())); // ORDER BY c.id DESC
         Map<Long, Map<String, Object>> exCache = new HashMap<>();
         List<Map<String, Object>> out = new ArrayList<>();
@@ -153,12 +142,8 @@ public class ClaimController {
         if ("已理赔".equals(exStatus) || "已关闭".equals(exStatus)) {
             return fail("异常单已" + exStatus + "，不能再发起理赔", HttpStatus.BAD_REQUEST);
         }
-        synchronized (store.lock) {
-            for (Claim c : store.all()) {
-                if (c.getExceptionId() == eid && ("待审批".equals(c.getStatus()) || "已赔付".equals(c.getStatus()))) {
-                    return fail("该异常单已存在待审批或已赔付的理赔单", HttpStatus.BAD_REQUEST);
-                }
-            }
+        if (store.activeByException(eid) != null) {
+            return fail("该异常单已存在待审批或已赔付的理赔单", HttpStatus.BAD_REQUEST);
         }
 
         // 定责 + 核定：责任方、折损分档、赔付上限全部由规则引擎给出（在 exception-service）
@@ -202,15 +187,18 @@ public class ClaimController {
         try {
             // 对应原版 tx 内的三写一事件：severity 落档 → 理赔单落库 → 异常单转待审批 → 轨迹
             updateException(eid, Map.of("severity", String.valueOf(a.get("severity"))));
-            synchronized (store.lock) {
-                row.setExceptionId(eid);
-                row.setAmount(ClaimJson.round2(amt));
-                row.setRule(String.join("；", ruleList));
-                row.setStatus("待审批");
-                row.setEvidence(evidence);
-                row.setApprovedBy(null);
-                row.setPaidAt(null);
+            row.setExceptionId(eid);
+            row.setAmount(ClaimJson.round2(amt));
+            row.setRule(String.join("；", ruleList));
+            row.setStatus("待审批");
+            row.setEvidence(evidence);
+            row.setApprovedBy(null);
+            row.setPaidAt(null);
+            row.setActiveExceptionId(eid);
+            try {
                 row = store.save(row);
+            } catch (org.springframework.dao.DataIntegrityViolationException dup) {
+                return fail("该异常单已存在待审批或已赔付的理赔单", HttpStatus.BAD_REQUEST);
             }
             updateException(eid, Map.of("status", "待审批"));
             postEvent(ClaimJson.asString(ex.get("waybill_no")), "理赔受理",
@@ -236,15 +224,14 @@ public class ClaimController {
 
     /* ---------------- 审批（赔付 / 驳回） ---------------- */
 
+    @org.springframework.transaction.annotation.Transactional
     @PostMapping("/claims/approve")
     public ResponseEntity<?> approve(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
         Long cid = ClaimJson.asLong(body.get("id"));
         Claim c = null;
         if (cid != null) {
-            synchronized (store.lock) {
-                c = store.byId(cid);
-            }
+            c = store.lockById(cid);
         }
         if (c == null) return fail("理赔单不存在", HttpStatus.NOT_FOUND);
         if (!"待审批".equals(c.getStatus())) {
@@ -265,11 +252,10 @@ public class ClaimController {
 
         try {
             if (reject) {
-                synchronized (store.lock) {
-                    c.setStatus("已驳回");
-                    c.setApprovedBy(by);
-                    store.save(c);
-                }
+                c.setStatus("已驳回");
+                c.setApprovedBy(by);
+                c.setActiveExceptionId(null);
+                store.save(c);
                 updateException(c.getExceptionId(), Map.of("status", "待处理"));
                 postEvent(waybillNo, "理赔驳回", "审批人：" + by);
                 return ResponseEntity.ok(Map.of("ok", true, "data", Map.of("status", "已驳回")));
@@ -278,12 +264,10 @@ public class ClaimController {
             // 等价于原版「关单失败则整事务回滚」的结果。
             String err = pushWaybillClosed(waybillNo);
             if (err != null) return fail(err, HttpStatus.BAD_REQUEST);
-            synchronized (store.lock) {
-                c.setStatus("已赔付");
-                c.setApprovedBy(by);
-                c.setPaidAt(ClaimStore.now());
-                store.save(c);
-            }
+            c.setStatus("已赔付");
+            c.setApprovedBy(by);
+            c.setPaidAt(ClaimStore.now());
+            store.save(c);
             updateException(c.getExceptionId(), Map.of("status", "已理赔"));
             postEvent(waybillNo, "理赔赔付", "赔付 ¥" + ClaimJson.jsNum(c.getAmount()) + "，审批人：" + by);
             writeNotify("claim_paid", waybillNo,

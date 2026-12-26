@@ -62,12 +62,10 @@ public class TrackController {
     public ResponseEntity<?> addEvent(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
         TrackStore.EventRow e;
-        synchronized (store.lock) {
-            e = store.addEvent(TrackJson.asString(body.get("waybill_no")),
-                    TrackJson.asString(body.get("order_no")),
-                    TrackJson.asString(body.get("node")),
-                    TrackJson.asString(body.get("desc_text")));
-        }
+        e = store.addEvent(TrackJson.asString(body.get("waybill_no")),
+                TrackJson.asString(body.get("order_no")),
+                TrackJson.asString(body.get("node")),
+                TrackJson.asString(body.get("desc_text")));
         return ResponseEntity.ok(Map.of("ok", true, "data", TrackJson.eventJson(e)));
     }
 
@@ -78,10 +76,8 @@ public class TrackController {
             @RequestParam(name = "waybill_no", required = false) String waybillNo,
             @RequestParam(name = "order_no", required = false) String orderNo) {
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            for (TrackStore.EventRow e : store.findByWaybillOrOrder(waybillNo, orderNo)) { // id 升序，对应 ORDER BY id
-                out.add(TrackJson.eventJson(e));
-            }
+        for (TrackStore.EventRow e : store.findByWaybillOrOrder(waybillNo, orderNo)) { // id 升序，对应 ORDER BY id
+            out.add(TrackJson.eventJson(e));
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
@@ -119,10 +115,8 @@ public class TrackController {
         String wbKey = waybill != null ? String.valueOf(waybill.get("waybill_no")) : no;
         String orderKey = order != null ? String.valueOf(order.get("order_no")) : no;
         List<Map<String, Object>> events = new ArrayList<>();
-        synchronized (store.lock) {
-            for (TrackStore.EventRow e : store.findByWaybillOrOrder(wbKey, orderKey)) {
-                events.add(TrackJson.eventBrief(e));
-            }
+        for (TrackStore.EventRow e : store.findByWaybillOrOrder(wbKey, orderKey)) {
+            events.add(TrackJson.eventBrief(e));
         }
 
         Object onTime = null;

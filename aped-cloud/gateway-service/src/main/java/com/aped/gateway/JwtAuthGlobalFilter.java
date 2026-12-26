@@ -75,19 +75,14 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     @Override
     public int getOrder() {
-        return -100; // 在路由转发前执行（此时路径仍带 /gw/<服务> 前缀，本过滤器内做归一化）
+        return -100; // 在路由转发前执行
     }
 
     /**
-     * 路径归一化到服务内路径：/gw/<服务>/auth/login → /auth/login；
-     * /api/orders → /orders（批次 7 起的正式入口，与原版 server.js 的 /api 挂载一致）；
+     * 路径归一化到服务内路径：/api/orders → /orders（正式入口，与原版 server.js 的 /api 挂载一致）；
      * 其余路径原样返回。
      */
     private static String effectivePath(String rawPath) {
-        if (rawPath.startsWith("/gw/")) {
-            int secondSlash = rawPath.indexOf('/', 4);
-            if (secondSlash > 0) return rawPath.substring(secondSlash);
-        }
         if (rawPath.startsWith("/api/")) return rawPath.substring(4);
         if (rawPath.equals("/api")) return "/";
         return rawPath;
@@ -161,9 +156,17 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest req = exchange.getRequest();
         String path = effectivePath(req.getPath().value());
+        String traceId = req.getHeaders().getFirst("X-Trace-Id");
+        if (traceId == null || traceId.isBlank()) {
+            traceId = java.util.UUID.randomUUID().toString().replace("-", "");
+        }
+        final String tid = traceId;
 
         // 先剥除客户端自带的身份头（防伪造），后面只写网关自己验出的身份
-        ServerHttpRequest.Builder mutated = req.mutate().headers(h -> IDENTITY_HEADERS.forEach(h::remove));
+        ServerHttpRequest.Builder mutated = req.mutate().headers(h -> {
+            IDENTITY_HEADERS.forEach(h::remove);
+            h.set("X-Trace-Id", tid);
+        });
 
         boolean publicPath = path.equals("/ping") || path.equals("/auth/login") || path.equals("/health");
         if (publicPath) {

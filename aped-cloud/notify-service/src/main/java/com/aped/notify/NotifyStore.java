@@ -29,6 +29,10 @@ public class NotifyStore {
 
     @Transactional
     public Notice create(String type, String refNo, String content, String recipient) {
+        return create(type, refNo, content, recipient, null);
+    }
+
+    public Notice create(String type, String refNo, String content, String recipient, String eventId) {
         Notice n = new Notice();
         n.setType(type);
         n.setRefNo(refNo);
@@ -36,6 +40,7 @@ public class NotifyStore {
         n.setRecipient(recipient);
         n.setCreatedAt(now());
         n.setRead(false);
+        n.setEventId(eventId);
         return repo.save(n);
     }
 
