@@ -66,6 +66,7 @@ class PickupAndSignConcurrencyTest {
 
     private final ConcurrentHashMap<Long, Map<String, Object>> waybillsByOrder = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> waybillStatus = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, String> orderStatuses = new ConcurrentHashMap<>();
     private final AtomicInteger waybillCreates = new AtomicInteger();
     private final AtomicBoolean failNextWaybillStatus = new AtomicBoolean();
     private final AtomicBoolean failNextExceptionCreate = new AtomicBoolean();
@@ -76,22 +77,36 @@ class PickupAndSignConcurrencyTest {
         jdbc.update("DELETE FROM delivery_tasks");
         waybillsByOrder.clear();
         waybillStatus.clear();
+        orderStatuses.clear();
         waybillCreates.set(0);
         failNextWaybillStatus.set(false);
         failNextExceptionCreate.set(false);
 
         when(orderClient.get(anyLong())).thenAnswer(inv -> {
+            Long id = inv.getArgument(0);
             Map<String, Object> order = new LinkedHashMap<>();
-            order.put("id", inv.getArgument(0));
+            order.put("id", id);
             order.put("order_no", "SO26122600000088");
             order.put("customer_id", 1);
             order.put("sender", "张三");
             order.put("recv_name", "收件人");
             order.put("recv_addr", "杭州市西湖区");
-            order.put("status", "待揽收");
+            order.put("status", orderStatuses.getOrDefault(id, "待揽收"));
             return Map.of("ok", true, "data", order);
         });
-        when(orderClient.setStatus(anyLong(), any())).thenReturn(Map.of("ok", true, "data", Map.of()));
+        when(orderClient.setStatus(anyLong(), any())).thenAnswer(inv -> {
+            Long id = inv.getArgument(0);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> body = inv.getArgument(1);
+            String expected = body.get("expected") == null ? null : String.valueOf(body.get("expected"));
+            String status = String.valueOf(body.get("status"));
+            String current = orderStatuses.getOrDefault(id, "待揽收");
+            if (expected != null && !expected.equals(current)) {
+                throw badRequest("订单状态为「" + current + "」，不能变更为「" + status + "」");
+            }
+            orderStatuses.put(id, status);
+            return Map.of("ok", true, "data", Map.of("status", status));
+        });
         when(billingClient.createWaybill(any())).thenAnswer(inv -> {
             @SuppressWarnings("unchecked")
             Map<String, Object> req = inv.getArgument(0);
@@ -127,10 +142,11 @@ class PickupAndSignConcurrencyTest {
             @SuppressWarnings("unchecked")
             Map<String, Object> data = (Map<String, Object>) created.get("data");
             String no = String.valueOf(data.get("waybill_no"));
-            return Map.of("ok", true, "data", Map.of(
-                    "waybill_no", no,
-                    "order_id", orderId,
-                    "status", waybillStatus.getOrDefault(no, "已揽收")));
+            Map<String, Object> row = new LinkedHashMap<>(data);
+            row.put("order_id", orderId);
+            row.put("status", waybillStatus.getOrDefault(no, "已揽收"));
+            row.put("fee_detail", data.get("detail"));
+            return Map.of("ok", true, "data", row);
         });
         when(billingClient.setWaybillStatus(anyString(), any())).thenAnswer(inv -> {
             if (failNextWaybillStatus.compareAndSet(true, false)) {
@@ -235,6 +251,60 @@ class PickupAndSignConcurrencyTest {
         assertEquals(1, waybillsByOrder.size());
         assertEquals("已揽收", jdbc.queryForObject(
                 "SELECT status FROM pickup_tasks WHERE id=?", String.class, task.getId()));
+        assertEquals("已揽收", orderStatuses.get(90L));
+    }
+
+    @Test
+    void pickupRetryWhenWaybillExistsButOrderStillPendingCompletesOrder() throws Exception {
+        PickupTask task = writes.assignPickup(91L, 2L);
+        writes.acceptPickup(task.getId());
+        writes.claimPickup(task.getId());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("waybill_no", "8800091");
+        data.put("fee", 12);
+        data.put("detail", "测试");
+        data.put("promise_time", "2026-12-28 10:00:00");
+        data.put("chargeKg", 1);
+        data.put("volWeight", 1);
+        data.put("items", java.util.List.of());
+        waybillsByOrder.put(91L, Map.of("ok", true, "data", data));
+        waybillStatus.put("8800091", "已揽收");
+        orderStatuses.put(91L, "待揽收");
+
+        var retry = mvc.perform(MockMvcRequestBuilders.post("/pickup")
+                        .header("Authorization", "Bearer " + token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"task_id\":" + task.getId() + ",\"weight\":1.2}"))
+                .andReturn();
+        assertEquals(200, retry.getResponse().getStatus());
+        assertEquals("已揽收", orderStatuses.get(91L));
+        assertEquals(0, waybillCreates.get());
+        assertEquals(1, waybillsByOrder.size());
+        assertEquals("已揽收", jdbc.queryForObject(
+                "SELECT status FROM pickup_tasks WHERE id=?", String.class, task.getId()));
+    }
+
+    @Test
+    void pickupRetryDoesNotOverwriteCancelledOrder() throws Exception {
+        PickupTask task = writes.assignPickup(92L, 2L);
+        writes.acceptPickup(task.getId());
+        writes.claimPickup(task.getId());
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("waybill_no", "8800092");
+        data.put("fee", 12);
+        data.put("detail", "测试");
+        data.put("promise_time", "2026-12-28 10:00:00");
+        waybillsByOrder.put(92L, Map.of("ok", true, "data", data));
+        orderStatuses.put(92L, "已取消");
+
+        var retry = mvc.perform(MockMvcRequestBuilders.post("/pickup")
+                        .header("Authorization", "Bearer " + token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"task_id\":" + task.getId() + ",\"weight\":1.2}"))
+                .andReturn();
+        assertEquals(400, retry.getResponse().getStatus());
+        assertEquals("已取消", orderStatuses.get(92L));
+        assertEquals(0, waybillCreates.get());
     }
 
     @Test
@@ -360,6 +430,12 @@ class PickupAndSignConcurrencyTest {
         Request request = Request.create(Request.HttpMethod.GET, "/internal/waybills/by-order/0",
                 Collections.emptyMap(), null, StandardCharsets.UTF_8, null);
         return new FeignException.NotFound("missing", request, null, Collections.emptyMap());
+    }
+
+    private static FeignException badRequest(String message) {
+        Request request = Request.create(Request.HttpMethod.POST, "/internal/orders/0/status",
+                Collections.emptyMap(), null, StandardCharsets.UTF_8, null);
+        return new FeignException.BadRequest(message, request, null, Collections.emptyMap());
     }
 
     private static String token() throws Exception {

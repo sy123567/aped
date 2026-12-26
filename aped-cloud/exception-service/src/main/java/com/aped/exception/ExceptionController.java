@@ -166,7 +166,7 @@ public class ExceptionController {
         String photos = ExJson.asString(body.get("photos"));
         String desc = ExJson.asString(body.get("desc"));
         ExceptionRecord r;
-        r = store.create(waybillNo, type, photos, desc);
+        r = store.createOrGetOpen(waybillNo, type, photos, desc);
 
         // 原版在同一事务里推运单状态：失败整体回滚（此处以补偿删除等价实现）
         if (PUSH_ON_REGISTER.contains(wStatus)) {

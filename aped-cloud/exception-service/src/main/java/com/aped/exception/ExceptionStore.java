@@ -35,10 +35,13 @@ public class ExceptionStore {
 
     private final ExceptionRepository exceptions;
     private final ExceptionEventRepository events;
+    private final org.springframework.beans.factory.ObjectProvider<ExceptionCreateTx> createTx;
 
-    public ExceptionStore(ExceptionRepository exceptions, ExceptionEventRepository events) {
+    public ExceptionStore(ExceptionRepository exceptions, ExceptionEventRepository events,
+                          org.springframework.beans.factory.ObjectProvider<ExceptionCreateTx> createTx) {
         this.exceptions = exceptions;
         this.events = events;
+        this.createTx = createTx;
     }
 
     /* ---------------- 异常单 ---------------- */
@@ -80,18 +83,30 @@ public class ExceptionStore {
     }
 
     /**
-     * 同一运单若已有未关闭异常单则返回该单，避免派送异常重试再插一条。
+     * 同一运单若已有未关闭异常单则返回该单。并发插入靠未关闭运单唯一约束挡住，
+     * 冲突后在新事务读取已有单。
      */
-    @Transactional
     public ExceptionRecord createOrGetOpen(String waybillNo, String type, String photos, String descText) {
-        if (waybillNo != null && !waybillNo.isBlank()) {
-            for (ExceptionRecord existing : exceptions.findByWaybillNoOrderByIdDesc(waybillNo)) {
-                if (!"已关闭".equals(existing.getStatus())) {
-                    return existing;
+        ExceptionCreateTx tx = createTx.getIfAvailable();
+        if (tx == null) {
+            return create(waybillNo, type, photos, descText);
+        }
+        try {
+            return tx.insertLocked(waybillNo, type, photos, descText);
+        } catch (org.springframework.dao.DataIntegrityViolationException
+                 | org.springframework.dao.CannotAcquireLockException e) {
+            for (int i = 0; i < 8; i++) {
+                ExceptionRecord raced = tx.findOpen(waybillNo);
+                if (raced != null) return raced;
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
                 }
             }
+            throw e;
         }
-        return create(waybillNo, type, photos, descText);
     }
 
     /** 回写异常单（关闭/理赔回写的状态、severity、closed_at 变更）。 */

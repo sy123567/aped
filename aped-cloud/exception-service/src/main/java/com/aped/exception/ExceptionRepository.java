@@ -17,6 +17,10 @@ public interface ExceptionRepository extends JpaRepository<ExceptionRecord, Long
     List<ExceptionRecord> findByWaybillNoOrderByIdDesc(String waybillNo);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select e from ExceptionRecord e where e.waybillNo = :waybillNo and e.status <> '已关闭' order by e.id desc")
+    List<ExceptionRecord> findOpenByWaybillNoForUpdate(@Param("waybillNo") String waybillNo);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select e from ExceptionRecord e where e.id = :id")
     Optional<ExceptionRecord> findForUpdate(@Param("id") long id);
 }

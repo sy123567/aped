@@ -533,15 +533,7 @@ public class TaskController {
         PickupTask task = taskId == null ? null : store.pickupById(taskId);
         if (task == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
         boolean recoveringPickup = "已揽收".equals(task.getStatus());
-        if (recoveringPickup) {
-            try {
-                if (fetchWaybillByOrder(task.getOrderId()) != null) {
-                    return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
-                }
-            } catch (Down d) {
-                return degraded(d.service);
-            }
-        } else if (!"已接单".equals(task.getStatus()) && !"待接单".equals(task.getStatus())) {
+        if (!recoveringPickup && !"已接单".equals(task.getStatus()) && !"待接单".equals(task.getStatus())) {
             return fail("任务状态为「" + task.getStatus() + "」，不能揽收", HttpStatus.BAD_REQUEST);
         }
         double weight = jsNumber(body.get("weight"));
@@ -554,6 +546,20 @@ public class TaskController {
             return degraded(d.service);
         }
         if (order == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
+        if (recoveringPickup) {
+            try {
+                Map<String, Object> existing = fetchWaybillByOrder(task.getOrderId());
+                String orderStatus = String.valueOf(order.get("status"));
+                if (existing != null && "已揽收".equals(orderStatus)) {
+                    return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
+                }
+                if (existing != null && !"待揽收".equals(orderStatus)) {
+                    return fail("订单状态为「" + orderStatus + "」，不能变更为「已揽收」", HttpStatus.BAD_REQUEST);
+                }
+            } catch (Down d) {
+                return degraded(d.service);
+            }
+        }
 
         Map<String, Object> wbReq = new LinkedHashMap<>();
         wbReq.put("orderId", task.getOrderId());
@@ -576,9 +582,6 @@ public class TaskController {
             PickupTask latest = store.pickupById(task.getId());
             if (latest == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
             if ("已揽收".equals(latest.getStatus()) || recoveringPickup) {
-                if (fetchWaybillByOrder(latest.getOrderId()) != null) {
-                    return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
-                }
                 task = writes.resumePickup(latest.getId());
             } else {
                 try {
@@ -587,11 +590,8 @@ public class TaskController {
                     task = claimed.task();
                 } catch (TaskWriteTx.Conflict e) {
                     latest = store.pickupById(task.getId());
-                    if (latest != null && "已揽收".equals(latest.getStatus())
-                            && fetchWaybillByOrder(latest.getOrderId()) == null) {
+                    if (latest != null && "已揽收".equals(latest.getStatus())) {
                         task = writes.resumePickup(latest.getId());
-                    } else if (latest != null && "已揽收".equals(latest.getStatus())) {
-                        return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
                     } else {
                         return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
                     }
@@ -606,11 +606,18 @@ public class TaskController {
 
         Map<String, Object> wb;
         try {
-            Map<String, Object> resp = billingClient.createWaybill(wbReq);
-            wb = dataMap(resp);
-            if (wb == null) {
-                return degraded("计费服务");
+            Map<String, Object> existing = fetchWaybillByOrder(task.getOrderId());
+            if (existing != null) {
+                wb = existing;
+            } else {
+                Map<String, Object> resp = billingClient.createWaybill(wbReq);
+                wb = dataMap(resp);
+                if (wb == null) {
+                    return degraded("计费服务");
+                }
             }
+        } catch (Down d) {
+            return degraded(d.service);
         } catch (FeignException e) {
             // 任务保持已揽收，重试走幂等建单；不回退别人正在进行的揽收。
             if (e.status() == 503) {
@@ -626,22 +633,43 @@ public class TaskController {
             return degraded("计费服务");
         }
         try {
-            setOrderStatus(task.getOrderId(), "已揽收");
+            markOrderPickedUp(task.getOrderId());
+        } catch (BizDown bd) {
+            return fail(bd.getMessage(), bd.status);
         } catch (Down d) {
             return degraded(d.service);
         }
+        Object detail = wb.get("detail") != null ? wb.get("detail") : wb.get("fee_detail");
         writeEvent(String.valueOf(wb.get("waybill_no")), "揽收点",
-                "快件已揽收，运费 ¥" + jsFmt(wb.get("fee")) + "（" + wb.get("detail") + "），承诺送达 " + wb.get("promise_time"),
+                "快件已揽收，运费 ¥" + jsFmt(wb.get("fee")) + "（" + detail + "），承诺送达 " + wb.get("promise_time"),
                 String.valueOf(order.get("order_no")));
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("waybill_no", wb.get("waybill_no"));
         data.put("fee", wb.get("fee"));
-        data.put("detail", wb.get("detail"));
+        data.put("detail", detail);
         data.put("promise_time", wb.get("promise_time"));
         data.put("chargeKg", wb.get("chargeKg"));
         data.put("volWeight", wb.get("volWeight"));
         data.put("items", wb.get("items"));
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
+    }
+
+    /** 仅当订单仍是待揽收时改为已揽收；已取消或其他终态不覆盖。已是已揽收则视为完成。 */
+    private void markOrderPickedUp(long orderId) {
+        Map<String, Object> order = fetchOrder(orderId);
+        if (order == null) throw new Down("订单服务");
+        String status = String.valueOf(order.get("status"));
+        if ("已揽收".equals(status)) return;
+        if (!"待揽收".equals(status)) {
+            throw new BizDown(HttpStatus.BAD_REQUEST, "订单状态为「" + status + "」，不能变更为「已揽收」");
+        }
+        try {
+            setOrderStatus(orderId, "待揽收", "已揽收");
+        } catch (BizDown e) {
+            Map<String, Object> again = fetchOrder(orderId);
+            if (again != null && "已揽收".equals(String.valueOf(again.get("status")))) return;
+            throw e;
+        }
     }
 
     /** Number(v) || 0：NaN/0 → 0（揽收登记的体积/保价/尺寸入参口径）。 */
