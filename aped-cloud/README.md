@@ -85,7 +85,7 @@ docker compose down -v           # 连数据卷一起删（恢复全新状态，
 
 ## 下单容量改造
 
-第 0 步契约（容量口径、8 位订单号、可选 `Idempotency-Key`、同步接口兼容）见 `docs/order-capacity-step0.md`。
+第 0 步契约（容量口径、8 位订单号、可选 `Idempotency-Key`、同步接口兼容）见 `docs/order-capacity-step0.md`。幂等作用域为 JWT `uid` + 接口范围 + 键，不信任客户端 `X-User-Id`。落单与幂等完成同事务，超时接管后旧请求凭 `owner_token` 作废。
 
 ## 进度
 

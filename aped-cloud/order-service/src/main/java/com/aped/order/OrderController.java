@@ -41,16 +41,20 @@ public class OrderController {
     private final TaskClient taskClient;
     private final OrderStore store;
     private final OrderIdempotencyService idempotency;
+    private final OrderPlaceTx placeTx;
+    private final JwtVerifier jwtVerifier;
 
     public OrderController(RateClient rateClient, TrackClient trackClient,
                            NotifyClient notifyClient, TaskClient taskClient, OrderStore store,
-                           OrderIdempotencyService idempotency) {
+                           OrderIdempotencyService idempotency, OrderPlaceTx placeTx, JwtVerifier jwtVerifier) {
         this.rateClient = rateClient;
         this.trackClient = trackClient;
         this.notifyClient = notifyClient;
         this.taskClient = taskClient;
         this.store = store;
         this.idempotency = idempotency;
+        this.placeTx = placeTx;
+        this.jwtVerifier = jwtVerifier;
     }
 
     /* ---------------- 轨迹/通知旁路写入（best-effort，失败不阻断主流程） ---------------- */
@@ -94,7 +98,7 @@ public class OrderController {
 
     /* ---------------- 身份（网关注入） ---------------- */
 
-    private record Identity(String role, Long customerId, String userId) {}
+    private record Identity(String role, Long customerId) {}
 
     private Identity identity(HttpServletRequest req) {
         String role = req.getHeader("X-User-Role");
@@ -104,9 +108,23 @@ public class OrderController {
         if (cid != null && !cid.isBlank() && !"null".equals(cid)) {
             try { custId = Long.valueOf(cid); } catch (NumberFormatException ignored) { /* 保持 null */ }
         }
-        String uid = req.getHeader("X-User-Id");
-        if (uid == null || uid.isBlank() || "null".equals(uid)) uid = "unknown";
-        return new Identity(role, custId, uid);
+        return new Identity(role, custId);
+    }
+
+    /** 从 Authorization / ?token= 取出 JWT，返回验签后的 uid；失败返回 null。 */
+    private String verifiedUserId(HttpServletRequest req) {
+        String token = "";
+        String auth = req.getHeader("Authorization");
+        if (auth != null && auth.startsWith("Bearer ")) token = auth.substring(7).trim();
+        if (token.isEmpty()) {
+            String q = req.getParameter("token");
+            if (q != null) token = q;
+        }
+        Map<String, String> claims = jwtVerifier.verify(token);
+        if (claims == null) return null;
+        String uid = claims.get("uid");
+        if (uid == null || uid.isBlank() || "null".equals(uid)) return null;
+        return uid;
     }
 
     private static ResponseEntity<Map<String, Object>> fail(String msg, HttpStatus status) {
@@ -216,17 +234,24 @@ public class OrderController {
         String idemKey = http.getHeader("Idempotency-Key");
         if (idemKey != null) idemKey = idemKey.trim();
         boolean useIdem = idemKey != null && !idemKey.isEmpty();
+        String idemUserId = null;
+        String idemHash = null;
+        String ownerToken = null;
         if (useIdem) {
             if (!idempotency.validKey(idemKey)) {
                 return fail("Idempotency-Key 格式无效", HttpStatus.BAD_REQUEST);
             }
-            OrderIdempotencyService.Gate gate = idempotency.enter(idn.userId(), idemKey, idempotency.hashBody(body));
-            if (gate instanceof OrderIdempotencyService.Gate.Reject r) {
-                return fail(r.error(), r.status());
+            // 作用域必须来自验签 JWT，禁止用可伪造的 X-User-Id，也禁止落到 unknown 共用桶
+            idemUserId = verifiedUserId(http);
+            if (idemUserId == null) {
+                return fail("未登录或登录已过期", HttpStatus.UNAUTHORIZED);
             }
-            if (gate instanceof OrderIdempotencyService.Gate.Replay replay) {
-                return ResponseEntity.ok(Map.of("ok", true, "data", replay.data()));
-            }
+            idemHash = idempotency.hashBody(body);
+            OrderIdempotencyService.Gate gate = idempotency.enter(
+                    idemUserId, OrderIdempotency.ENDPOINT_CREATE_ORDER, idemKey, idemHash);
+            ResponseEntity<?> gated = gateResponse(gate);
+            if (gated != null) return gated;
+            ownerToken = ((OrderIdempotencyService.Gate.Fresh) gate).ownerToken();
         }
 
         OrderData.CustomerInfo cust = OrderData.customer(customerId);
@@ -234,16 +259,24 @@ public class OrderController {
         if (!hasWeight) rateReq.put("weight", 1); // 原版：weight ?? 1
         Map<String, Object> est = quoteViaRate(rateReq);
         if (est == null) {
-            if (useIdem) idempotency.abort(idn.userId(), idemKey);
+            if (useIdem) idempotency.abort(idemUserId, OrderIdempotency.ENDPOINT_CREATE_ORDER, idemKey, ownerToken);
             return degraded();
         }
         est.remove("promise_hours");
 
+        Map<String, Object> quoteFields = new LinkedHashMap<>();
+        quoteFields.put("est_fee", est.get("total"));
+        quoteFields.put("est_detail", est.get("detail"));
+        quoteFields.put("zone", est.get("zone"));
+        quoteFields.put("zone_label", est.get("zone_label"));
+        quoteFields.put("items", est.get("items"));
+        quoteFields.put("area_note", area.note());
+
         // 并发下单不再用全局锁串行化：订单号由“当日计数 + 1”生成，order_no 列有唯一约束；
         // 两个线程同时算出同一号时，后入库的撞唯一约束、重新计数再试（最多 20 次，带随机退避打散重试节奏）。
         // jstack 实测：10 并发下单时 7 个线程阻塞在旧的 synchronized (lock) 上（见 docs/jvm-tuning.md）。
-        Map<String, Object> order = null;
-        for (int attempt = 0; attempt < 20 && order == null; attempt++) {
+        Map<String, Object> data = null;
+        for (int attempt = 0; attempt < 20 && data == null; attempt++) {
             String orderNo = store.nextOrderNo();
             Order entity = new Order();
             entity.setOrderNo(orderNo);
@@ -262,7 +295,15 @@ public class OrderController {
             entity.setCancelReason(null);
             entity.setCancelledAt(null);
             try {
-                order = OrderStore.toMap(store.save(entity));
+                data = placeTx.save(entity, idemUserId,
+                        useIdem ? OrderIdempotency.ENDPOINT_CREATE_ORDER : null,
+                        useIdem ? idemKey : null, ownerToken, quoteFields);
+            } catch (LostOwnershipException e) {
+                OrderIdempotencyService.Gate gate = idempotency.recheck(
+                        idemUserId, OrderIdempotency.ENDPOINT_CREATE_ORDER, idemKey, idemHash);
+                ResponseEntity<?> gated = gateResponse(gate);
+                if (gated != null) return gated;
+                return fail("相同下单请求正在处理，请稍后重试", HttpStatus.CONFLICT);
             } catch (DataIntegrityViolationException e) {
                 // 撞号：另一线程已先入库同一订单号；随机退避后重新计数再试
                 if (attempt < 19) {
@@ -275,30 +316,31 @@ public class OrderController {
                 }
             }
         }
-        if (order == null) {
-            if (useIdem) idempotency.abort(idn.userId(), idemKey);
+        if (data == null) {
+            if (useIdem) idempotency.abort(idemUserId, OrderIdempotency.ENDPOINT_CREATE_ORDER, idemKey, ownerToken);
             return fail("下单繁忙，请稍后重试", HttpStatus.SERVICE_UNAVAILABLE);
         }
 
         // 轨迹「下单受理」+ 通知记录（原版在下单事务内写 event；微服务版旁路 best-effort）
         writeEvent("下单受理",
                 recvAddr + "，预估运费 ¥" + jsFmt(est.get("total")) + "（" + est.get("zone_label") + "），取件时段 " + slot,
-                String.valueOf(order.get("order_no")));
-        writeNotify("order_created", String.valueOf(order.get("order_no")),
-                "新订单 " + order.get("order_no") + " 已受理，等待派单",
+                String.valueOf(data.get("order_no")));
+        writeNotify("order_created", String.valueOf(data.get("order_no")),
+                "新订单 " + data.get("order_no") + " 已受理，等待派单",
                 customerId == null ? null : "customer:" + customerId);
 
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("id", order.get("id"));
-        data.put("order_no", order.get("order_no"));
-        data.put("est_fee", est.get("total"));
-        data.put("est_detail", est.get("detail"));
-        data.put("zone", est.get("zone"));
-        data.put("zone_label", est.get("zone_label"));
-        data.put("items", est.get("items"));
-        data.put("area_note", area.note());
-        if (useIdem) idempotency.complete(idn.userId(), idemKey, data);
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
+    }
+
+    /** Fresh 返回 null 表示继续下单；Replay / Reject 直接作为 HTTP 响应。 */
+    private ResponseEntity<?> gateResponse(OrderIdempotencyService.Gate gate) {
+        if (gate instanceof OrderIdempotencyService.Gate.Reject r) {
+            return fail(r.error(), r.status());
+        }
+        if (gate instanceof OrderIdempotencyService.Gate.Replay replay) {
+            return ResponseEntity.ok(Map.of("ok", true, "data", replay.data()));
+        }
+        return null;
     }
 
     /* ---------------- ① 备选流：客户取消（批次 6 补迁） ---------------- */

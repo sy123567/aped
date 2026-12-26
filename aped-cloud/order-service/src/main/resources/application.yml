@@ -39,3 +39,7 @@ management:
   endpoint:
     health:
       show-details: always
+aped:
+  jwt:
+    # 与 auth-service / gateway 必须一致；幂等作用域用验签后的 uid，不信任客户端 X-User-Id
+    secret: ${APED_JWT_SECRET:aped-dev-secret-please-change-0123456789abcdef}
