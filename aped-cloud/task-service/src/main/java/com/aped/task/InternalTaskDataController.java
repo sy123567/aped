@@ -30,10 +30,12 @@ public class InternalTaskDataController {
 
     private final TaskStore store;
     private final BillingClient billingClient;
+    private final TaskWriteTx writes;
 
-    public InternalTaskDataController(TaskStore store, BillingClient billingClient) {
+    public InternalTaskDataController(TaskStore store, BillingClient billingClient, TaskWriteTx writes) {
         this.store = store;
         this.billingClient = billingClient;
+        this.writes = writes;
     }
 
     private static ResponseEntity<Map<String, Object>> degraded(String service) {
@@ -53,14 +55,7 @@ public class InternalTaskDataController {
         String reason = body.get("reason") instanceof String s ? s : "订单取消";
         int rolled = 0;
         if (orderId != null) {
-            for (PickupTask t : store.pickupTasks()) {
-                if (t.getOrderId() == orderId && "待接单".equals(t.getStatus())) {
-                    t.setStatus("已回滚");
-                    t.setRollbackReason(reason);
-                    store.savePickup(t);
-                    rolled++;
-                }
-            }
+            rolled = writes.rollbackPendingByOrder(orderId, reason);
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", Map.of("rolled_back", rolled)));
     }

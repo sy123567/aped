@@ -70,9 +70,9 @@ docker compose down              # 停掉并删容器（数据卷保留，下次
 docker compose down -v           # 连数据卷一起删（恢复全新状态，慎用）
 ```
 
-- 只起中间件、服务本地跑也行：`docker compose up -d mysql redis rabbitmq`，再 `bash start-all.sh`（会预检 3306 / 5672；未设置 `MYSQL_PASSWORD` / `APED_JWT_SECRET` / `APED_INTERNAL_TOKEN` 时使用本地默认值并打印警告）。
+- 只起中间件、服务本地跑也行：`docker compose up -d mysql redis rabbitmq`，再 `bash start-all.sh`（会预检 3306 / 5672）。`MYSQL_PASSWORD`、`APED_JWT_SECRET`、`APED_INTERNAL_TOKEN` 必须事先设置，未设置则启动失败。
 - 端口：默认只把网关 8080 作为业务入口暴露到宿主机。业务服务 8100–8111 只在 compose 内网互通，避免绕过网关直连伪造身份。MySQL 3306（宿主机端口可用 `MYSQL_PORT` 改）、Redis 6379、RabbitMQ 5672/15672 仍暴露，便于本机工具连接；生产部署应再收紧。Eureka 8761 默认不暴露，需要看板时在 compose 里自行打开。
-- 密钥：`application.yml` 不再内置 JWT / 内部令牌 / 数据库口令默认值，必须由环境变量注入。compose 里写的是本地演示值，可用 `APED_JWT_SECRET` / `APED_INTERNAL_TOKEN` 覆盖。
+- 密钥：`application.yml`、`docker-compose.yml`、`start-all.sh` 都不提供 JWT / 内部令牌默认值。启动前必须设置 `APED_JWT_SECRET` 与 `APED_INTERNAL_TOKEN`，例如 `APED_JWT_SECRET=... APED_INTERNAL_TOKEN=... docker compose up --build -d`。
 - 账号：admin / 123456（其余角色账号与原版一致）。
 - 镜像构建：`Dockerfile` 多阶段构建（Maven 打包 + JRE 运行），用 BuildKit 缓存挂载共享 Maven 本地库；各服务用同一个 Dockerfile，只换 `--build-arg MODULE=<服务名>`。构建上下文必须用 `COPY . .`（父 pom 的 `<modules>` 列了全部 14 个模块，只拷父 pom + 当前模块会报子模块不存在、构建失败，2026-12-09 Windows 实测）；不需要的东西由 `.dockerignore` 排除（target/、logs/、perf/ 原始压测数据等）。
 - 鉴权与对账测试（不连 MySQL/Redis，Mockito 替身，见 `auth-service/src/test/.../AuthPasswordTest.java` 与 `claim-service/src/test/.../ClaimReconcilerScheduleTest.java`）：改密码后旧 token 立即失效（pwdv 校验）、新密码登录成功、旧密码登录失败、原密码错误/新密码过短被拒、退出登录后旧 token 进黑名单；定时对账 `scheduled()` 每轮跑完更新上轮汇总、`/internal/reconcile/run` 与 `/last` 两个内部接口返回一致。跑法：`mvn -pl auth-service,claim-service -am test -Dtest='AuthPasswordTest,ClaimReconcilerTest,ClaimReconcilerScheduleTest' -DfailIfNoTests=false`（既有 `ClaimReconcilerTest` 19 个用例覆盖对账决策全分支）。

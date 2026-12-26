@@ -27,9 +27,10 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 public class OutboxAutoConfiguration {
 
     @Bean
-    public OutboxPublisher outboxPublisher(JdbcTemplate jdbc, RabbitTemplate rabbit) {
+    public OutboxPublisher outboxPublisher(JdbcTemplate jdbc, RabbitTemplate rabbit,
+                                           org.springframework.transaction.PlatformTransactionManager txManager) {
         rabbit.setMandatory(true);
-        return new OutboxPublisher(jdbc, rabbit);
+        return new OutboxPublisher(jdbc, rabbit, txManager);
     }
 
     @Bean

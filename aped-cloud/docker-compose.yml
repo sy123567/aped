@@ -116,7 +116,7 @@ services:
     environment:
       REDIS_HOST: redis
       REDIS_PORT: 6379
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: gateway-service
       JAVA_TOOL_OPTIONS: "-Djava.net.preferIPv6Addresses=true -Xmx256m"
@@ -146,8 +146,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -172,8 +172,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -196,8 +196,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -220,8 +220,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -244,8 +244,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -268,8 +268,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -292,8 +292,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -316,8 +316,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -340,8 +340,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -364,8 +364,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -388,8 +388,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
@@ -412,8 +412,8 @@ services:
       MYSQL_PORT: 3306
       MYSQL_USER: aped
       MYSQL_PASSWORD: aped123
-      APED_JWT_SECRET: ${APED_JWT_SECRET:-aped-local-compose-jwt-secret-change-me}
-      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:-aped-local-compose-internal-token}
+      APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
+      APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped

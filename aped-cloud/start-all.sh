@@ -15,18 +15,18 @@ source ~/workspace/tools/env.sh
 export JAVA_TOOL_OPTIONS="-Djava.net.preferIPv6Addresses=true -Xmx${APED_XMX:-256m}"
 mkdir -p logs
 
-# 本地默认值只在未设置时启用，并打印警告；生产必须显式注入，不会从 application.yml 悄悄回退。
+# 密钥必须显式注入；未设置直接失败，不回退到可预测默认值。
 if [ -z "${MYSQL_PASSWORD:-}" ]; then
-  export MYSQL_PASSWORD=123456
-  echo "警告：未设置 MYSQL_PASSWORD，使用本地默认值" >&2
+  echo "未设置 MYSQL_PASSWORD" >&2
+  exit 1
 fi
 if [ -z "${APED_JWT_SECRET:-}" ]; then
-  export APED_JWT_SECRET=aped-local-dev-jwt-secret-change-me-32b
-  echo "警告：未设置 APED_JWT_SECRET，使用本地默认值" >&2
+  echo "未设置 APED_JWT_SECRET" >&2
+  exit 1
 fi
 if [ -z "${APED_INTERNAL_TOKEN:-}" ]; then
-  export APED_INTERNAL_TOKEN=aped-local-internal-token
-  echo "警告：未设置 APED_INTERNAL_TOKEN，使用本地默认值" >&2
+  echo "未设置 APED_INTERNAL_TOKEN" >&2
+  exit 1
 fi
 export RABBITMQ_USER="${RABBITMQ_USER:-aped}"
 export RABBITMQ_PASSWORD="${RABBITMQ_PASSWORD:-aped123}"

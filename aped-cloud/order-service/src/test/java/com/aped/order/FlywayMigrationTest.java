@@ -33,6 +33,6 @@ class FlywayMigrationTest {
         assertEquals(1, outbox);
         assertEquals(1, idem);
         Integer flyway = jdbc.queryForObject("SELECT COUNT(*) FROM flyway_schema_history WHERE success = 1", Integer.class);
-        assertTrue(flyway != null && flyway >= 2);
+        assertTrue(flyway != null && flyway >= 3);
     }
 }
