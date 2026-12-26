@@ -79,6 +79,21 @@ public class ExceptionStore {
         return exceptions.save(r);
     }
 
+    /**
+     * 同一运单若已有未关闭异常单则返回该单，避免派送异常重试再插一条。
+     */
+    @Transactional
+    public ExceptionRecord createOrGetOpen(String waybillNo, String type, String photos, String descText) {
+        if (waybillNo != null && !waybillNo.isBlank()) {
+            for (ExceptionRecord existing : exceptions.findByWaybillNoOrderByIdDesc(waybillNo)) {
+                if (!"已关闭".equals(existing.getStatus())) {
+                    return existing;
+                }
+            }
+        }
+        return create(waybillNo, type, photos, descText);
+    }
+
     /** 回写异常单（关闭/理赔回写的状态、severity、closed_at 变更）。 */
     @Transactional
     public ExceptionRecord save(ExceptionRecord r) {

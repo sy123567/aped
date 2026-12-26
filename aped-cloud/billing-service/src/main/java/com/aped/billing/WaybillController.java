@@ -33,11 +33,13 @@ public class WaybillController {
 
     private final BillingStore store;
     private final RateClient rateClient;
+    private final WaybillCreateTx createTx;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public WaybillController(BillingStore store, RateClient rateClient) {
+    public WaybillController(BillingStore store, RateClient rateClient, WaybillCreateTx createTx) {
         this.store = store;
         this.rateClient = rateClient;
+        this.createTx = createTx;
     }
 
     private static ResponseEntity<Map<String, Object>> fail(String msg, HttpStatus status) {
@@ -54,15 +56,13 @@ public class WaybillController {
 
     /* ---------------- 生成运单并计费（createWaybillForOrder 的服务间版本） ---------------- */
 
-    @Transactional
     @PostMapping("/internal/waybills")
     public ResponseEntity<?> create(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
 
         Long orderId = asLong(body.get("orderId"));
         if (orderId != null) {
-            Waybill existing = store.lockWaybillByOrderId(orderId);
-            if (existing == null) existing = store.waybillByOrderId(orderId);
+            Waybill existing = createTx.findByOrderId(orderId);
             if (existing != null) {
                 return ResponseEntity.ok(Map.of("ok", true, "data", createdWaybillData(existing)));
             }
@@ -149,15 +149,11 @@ public class WaybillController {
         w.signedAt = null;
         w.feeSnapshot = snapshotJson;
         w.destZone = asString(fee.get("zone"));
-        try {
-            store.saveWaybill(w); // ID 由库自增
-        } catch (org.springframework.dao.DataIntegrityViolationException e) {
-            Waybill raced = orderId == null ? null : store.waybillByOrderId(orderId);
-            if (raced != null) {
-                return ResponseEntity.ok(Map.of("ok", true, "data", createdWaybillData(raced)));
-            }
-            throw e;
+        Waybill saved = createTx.insertOrGetExisting(w); // 冲突后在新事务读取已有运单
+        if (saved.waybillNo != null && !saved.waybillNo.equals(w.waybillNo)) {
+            return ResponseEntity.ok(Map.of("ok", true, "data", createdWaybillData(saved)));
         }
+        w = saved;
 
         // 返回对应原版 createWaybillForOrder 的返回对象
         Map<String, Object> data = new LinkedHashMap<>();
@@ -287,6 +283,13 @@ public class WaybillController {
             "异常", List.of("派送中", "已签收", "已关闭"),
             "已签收", List.of("已关闭"),
             "已关闭", List.of());
+
+    @GetMapping("/internal/waybills/by-order/{orderId}")
+    public ResponseEntity<?> internalGetByOrder(@PathVariable long orderId) {
+        Waybill w = store.waybillByOrderId(orderId);
+        if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
+        return ResponseEntity.ok(Map.of("ok", true, "data", waybillJson(w, true)));
+    }
 
     @GetMapping("/internal/waybills/{no}")
     public ResponseEntity<?> internalGet(@PathVariable String no) {

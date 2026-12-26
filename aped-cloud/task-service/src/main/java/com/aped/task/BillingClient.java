@@ -22,6 +22,9 @@ public interface BillingClient {
     @GetMapping("/internal/waybills/{no}")
     Map<String, Object> getWaybill(@PathVariable("no") String no);
 
+    @GetMapping("/internal/waybills/by-order/{orderId}")
+    Map<String, Object> getWaybillByOrder(@PathVariable("orderId") long orderId);
+
     @PostMapping("/internal/waybills/{no}/status")
     Map<String, Object> setWaybillStatus(@PathVariable("no") String no, @RequestBody Map<String, Object> body);
 }

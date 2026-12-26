@@ -52,7 +52,7 @@ public class InternalExceptionController {
     public ResponseEntity<?> create(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
         ExceptionRecord r;
-        r = store.create(asString(body.get("waybill_no")), asString(body.get("type")),
+        r = store.createOrGetOpen(asString(body.get("waybill_no")), asString(body.get("type")),
                 asString(body.get("photos")), asString(body.get("desc_text")));
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("id", r.getId());

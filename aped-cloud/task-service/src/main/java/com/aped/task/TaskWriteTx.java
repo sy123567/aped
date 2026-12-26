@@ -85,13 +85,18 @@ public class TaskWriteTx {
         return new ClaimedPickup(store.savePickup(t), previous);
     }
 
-    /** 运单创建失败时把本请求占住的已揽收回退，便于重试。 */
+    /**
+     * 任务已是已揽收时锁行确认，供运单尚未落库的重试继续走幂等建单。
+     * 不改状态，也不回退别人正在进行的揽收。
+     */
     @Transactional
-    public void revertPickup(long id, String previousStatus) {
+    public PickupTask resumePickup(long id) {
         PickupTask t = store.lockPickup(id);
-        if (t == null || !"已揽收".equals(t.getStatus())) return;
-        t.setStatus(previousStatus);
-        store.savePickup(t);
+        if (t == null) return null;
+        if (!"已揽收".equals(t.getStatus())) {
+            throw new Conflict("任务状态为「" + t.getStatus() + "」，不能揽收");
+        }
+        return t;
     }
 
     @Transactional
@@ -151,6 +156,20 @@ public class TaskWriteTx {
         return store.saveDelivery(t);
     }
 
+    /** 本地已签收时锁行确认，供运单尚未改成已签收的重试继续推进下游。 */
+    @Transactional
+    public DeliveryTask resumeSignedDelivery(long id) {
+        DeliveryTask t = store.lockDelivery(id);
+        if (t == null) return null;
+        if ("派送异常".equals(t.getStatus())) {
+            throw new Conflict("任务状态为「派送异常」，不能签收");
+        }
+        if (!"已签收".equals(t.getStatus())) {
+            throw new Conflict("任务状态为「" + t.getStatus() + "」，不能签收");
+        }
+        return t;
+    }
+
     @Transactional
     public DeliveryTask failDelivery(long id) {
         DeliveryTask t = store.lockDelivery(id);
@@ -160,6 +179,20 @@ public class TaskWriteTx {
         }
         t.setStatus("派送异常");
         return store.saveDelivery(t);
+    }
+
+    /** 本地已是派送异常时锁行确认，供异常单或运单尚未跟上的重试继续补齐。 */
+    @Transactional
+    public DeliveryTask resumeFailedDelivery(long id) {
+        DeliveryTask t = store.lockDelivery(id);
+        if (t == null) return null;
+        if ("已签收".equals(t.getStatus())) {
+            throw new Conflict("任务状态为「已签收」，不能再登记派送异常");
+        }
+        if (!"派送异常".equals(t.getStatus())) {
+            throw new Conflict("任务状态为「" + t.getStatus() + "」，不能再登记派送异常");
+        }
+        return t;
     }
 
     public PickupTask pickup(long id) {

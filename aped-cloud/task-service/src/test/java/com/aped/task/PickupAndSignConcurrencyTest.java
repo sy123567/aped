@@ -7,9 +7,12 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
+import feign.FeignException;
+import feign.Request;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -17,6 +20,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -63,6 +67,8 @@ class PickupAndSignConcurrencyTest {
     private final ConcurrentHashMap<Long, Map<String, Object>> waybillsByOrder = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> waybillStatus = new ConcurrentHashMap<>();
     private final AtomicInteger waybillCreates = new AtomicInteger();
+    private final AtomicBoolean failNextWaybillStatus = new AtomicBoolean();
+    private final AtomicBoolean failNextExceptionCreate = new AtomicBoolean();
 
     @BeforeEach
     void setup() throws Exception {
@@ -71,6 +77,8 @@ class PickupAndSignConcurrencyTest {
         waybillsByOrder.clear();
         waybillStatus.clear();
         waybillCreates.set(0);
+        failNextWaybillStatus.set(false);
+        failNextExceptionCreate.set(false);
 
         when(orderClient.get(anyLong())).thenAnswer(inv -> {
             Map<String, Object> order = new LinkedHashMap<>();
@@ -110,14 +118,44 @@ class PickupAndSignConcurrencyTest {
                     "status", waybillStatus.getOrDefault(no, "派送中"),
                     "promise_time", "2026-12-28 10:00:00"));
         });
+        when(billingClient.getWaybillByOrder(anyLong())).thenAnswer(inv -> {
+            Long orderId = inv.getArgument(0);
+            Map<String, Object> created = waybillsByOrder.get(orderId);
+            if (created == null) {
+                throw notFound();
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = (Map<String, Object>) created.get("data");
+            String no = String.valueOf(data.get("waybill_no"));
+            return Map.of("ok", true, "data", Map.of(
+                    "waybill_no", no,
+                    "order_id", orderId,
+                    "status", waybillStatus.getOrDefault(no, "已揽收")));
+        });
         when(billingClient.setWaybillStatus(anyString(), any())).thenAnswer(inv -> {
+            if (failNextWaybillStatus.compareAndSet(true, false)) {
+                throw new RuntimeException("billing unavailable");
+            }
             String no = inv.getArgument(0);
             @SuppressWarnings("unchecked")
             Map<String, Object> body = inv.getArgument(1);
-            waybillStatus.put(no, String.valueOf(body.get("to")));
-            return Map.of("ok", true, "data", Map.of("waybill_no", no, "status", body.get("to")));
+            String to = String.valueOf(body.get("to"));
+            String current = waybillStatus.getOrDefault(no, "派送中");
+            if ("已签收".equals(current) && "异常".equals(to)) {
+                throw new RuntimeException("cannot mark signed waybill as exception");
+            }
+            if ("异常".equals(current) && "已签收".equals(to)) {
+                throw new RuntimeException("cannot sign exception waybill");
+            }
+            waybillStatus.put(no, to);
+            return Map.of("ok", true, "data", Map.of("waybill_no", no, "status", to));
         });
-        when(exceptionClient.create(any())).thenReturn(Map.of("ok", true, "data", Map.of("id", 1)));
+        when(exceptionClient.create(any())).thenAnswer(inv -> {
+            if (failNextExceptionCreate.compareAndSet(true, false)) {
+                throw new RuntimeException("exception service unavailable");
+            }
+            return Map.of("ok", true, "data", Map.of("id", 1));
+        });
     }
 
     @Test
@@ -171,11 +209,32 @@ class PickupAndSignConcurrencyTest {
         start.countDown();
         assertTrue(done.await(20, TimeUnit.SECONDS));
         pool.shutdownNow();
-        assertEquals(1, ok.get());
+        assertTrue(ok.get() >= 1);
         assertEquals(1, waybillCreates.get());
         assertEquals(1, waybillsByOrder.size());
         String status = jdbc.queryForObject("SELECT status FROM pickup_tasks WHERE id=?", String.class, task.getId());
         assertEquals("已揽收", status);
+    }
+
+    @Test
+    void pickupRetryAfterClaimWithoutWaybillCreatesOneWaybill() throws Exception {
+        PickupTask task = writes.assignPickup(90L, 2L);
+        writes.acceptPickup(task.getId());
+        writes.claimPickup(task.getId());
+        assertEquals("已揽收", jdbc.queryForObject(
+                "SELECT status FROM pickup_tasks WHERE id=?", String.class, task.getId()));
+        assertEquals(0, waybillCreates.get());
+
+        var retry = mvc.perform(MockMvcRequestBuilders.post("/pickup")
+                        .header("Authorization", "Bearer " + token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"task_id\":" + task.getId() + ",\"weight\":1.2}"))
+                .andReturn();
+        assertEquals(200, retry.getResponse().getStatus());
+        assertEquals(1, waybillCreates.get());
+        assertEquals(1, waybillsByOrder.size());
+        assertEquals("已揽收", jdbc.queryForObject(
+                "SELECT status FROM pickup_tasks WHERE id=?", String.class, task.getId()));
     }
 
     @Test
@@ -225,6 +284,82 @@ class PickupAndSignConcurrencyTest {
             assertEquals("派送异常", taskStatus);
             assertEquals("异常", wb);
         }
+    }
+
+    @Test
+    void signRetryAfterWaybillUpdateFailureCompletesWaybill() throws Exception {
+        DeliveryTask task = writes.assignDelivery("WB8802", 2L, "收件人", "地址");
+        waybillStatus.put("WB8802", "派送中");
+        failNextWaybillStatus.set(true);
+        String token = token();
+        var first = mvc.perform(MockMvcRequestBuilders.post("/delivery/sign")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + task.getId() + ",\"signer\":\"甲\",\"sign_way\":\"本人签收\"}"))
+                .andReturn();
+        assertEquals(503, first.getResponse().getStatus());
+        assertEquals("已签收", jdbc.queryForObject(
+                "SELECT status FROM delivery_tasks WHERE id=?", String.class, task.getId()));
+        assertEquals("派送中", waybillStatus.get("WB8802"));
+
+        var retry = mvc.perform(MockMvcRequestBuilders.post("/delivery/sign")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + task.getId() + ",\"signer\":\"甲\",\"sign_way\":\"本人签收\"}"))
+                .andReturn();
+        assertEquals(200, retry.getResponse().getStatus());
+        assertEquals("已签收", jdbc.queryForObject(
+                "SELECT status FROM delivery_tasks WHERE id=?", String.class, task.getId()));
+        assertEquals("已签收", waybillStatus.get("WB8802"));
+
+        var failAfterSign = mvc.perform(MockMvcRequestBuilders.post("/delivery/fail")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + task.getId() + ",\"type\":\"拒收\",\"desc\":\"拒收\"}"))
+                .andReturn();
+        assertEquals(400, failAfterSign.getResponse().getStatus());
+        assertEquals("已签收", waybillStatus.get("WB8802"));
+    }
+
+    @Test
+    void failRetryAfterDownstreamFailureCompletesExceptionAndWaybill() throws Exception {
+        DeliveryTask task = writes.assignDelivery("WB8803", 2L, "收件人", "地址");
+        waybillStatus.put("WB8803", "派送中");
+        failNextExceptionCreate.set(true);
+        String token = token();
+        var first = mvc.perform(MockMvcRequestBuilders.post("/delivery/fail")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + task.getId() + ",\"type\":\"拒收\",\"desc\":\"拒收\"}"))
+                .andReturn();
+        assertEquals(503, first.getResponse().getStatus());
+        assertEquals("派送异常", jdbc.queryForObject(
+                "SELECT status FROM delivery_tasks WHERE id=?", String.class, task.getId()));
+        assertEquals("派送中", waybillStatus.get("WB8803"));
+
+        var retry = mvc.perform(MockMvcRequestBuilders.post("/delivery/fail")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + task.getId() + ",\"type\":\"拒收\",\"desc\":\"拒收\"}"))
+                .andReturn();
+        assertEquals(200, retry.getResponse().getStatus());
+        assertEquals("派送异常", jdbc.queryForObject(
+                "SELECT status FROM delivery_tasks WHERE id=?", String.class, task.getId()));
+        assertEquals("异常", waybillStatus.get("WB8803"));
+
+        var signAfterFail = mvc.perform(MockMvcRequestBuilders.post("/delivery/sign")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":" + task.getId() + ",\"signer\":\"甲\",\"sign_way\":\"本人签收\"}"))
+                .andReturn();
+        assertEquals(400, signAfterFail.getResponse().getStatus());
+        assertEquals("异常", waybillStatus.get("WB8803"));
+    }
+
+    private static FeignException notFound() {
+        Request request = Request.create(Request.HttpMethod.GET, "/internal/waybills/by-order/0",
+                Collections.emptyMap(), null, StandardCharsets.UTF_8, null);
+        return new FeignException.NotFound("missing", request, null, Collections.emptyMap());
     }
 
     private static String token() throws Exception {

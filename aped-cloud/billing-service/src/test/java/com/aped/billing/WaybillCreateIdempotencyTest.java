@@ -25,6 +25,12 @@ class WaybillCreateIdempotencyTest {
     WaybillController controller;
 
     @Autowired
+    WaybillCreateTx createTx;
+
+    @Autowired
+    BillingStore store;
+
+    @Autowired
     JdbcTemplate jdbc;
 
     @MockBean
@@ -74,6 +80,9 @@ class WaybillCreateIdempotencyTest {
                             "product", "隔日达",
                             "weight", 1,
                             "destAddr", "杭州市西湖区"));
+                    if (resp.getStatusCode().value() != 200) {
+                        throw new AssertionError("status " + resp.getStatusCode().value());
+                    }
                     @SuppressWarnings("unchecked")
                     Map<String, Object> body = (Map<String, Object>) resp.getBody();
                     @SuppressWarnings("unchecked")
@@ -92,5 +101,31 @@ class WaybillCreateIdempotencyTest {
         Integer rows = jdbc.queryForObject("SELECT COUNT(*) FROM waybills WHERE order_id=77", Integer.class);
         assertEquals(1, rows);
         assertEquals(1, nos.size());
+    }
+
+    @Test
+    void uniqueConflictReadsExistingWaybillInNewTransaction() {
+        var first = controller.create(Map.of(
+                "orderId", 78,
+                "customerId", 1,
+                "orderNo", "SO26122600000078",
+                "product", "隔日达",
+                "weight", 1,
+                "destAddr", "杭州市西湖区"));
+        assertEquals(200, first.getStatusCode().value());
+        Waybill existing = store.waybillByOrderId(78L);
+        Waybill duplicate = new Waybill();
+        duplicate.waybillNo = store.nextWaybillNo();
+        duplicate.orderId = 78L;
+        duplicate.orderNo = "SO26122600000078";
+        duplicate.customerId = 1L;
+        duplicate.product = "隔日达";
+        duplicate.status = "已揽收";
+        duplicate.createdAt = BillingStore.now();
+        duplicate.fee = 12;
+        Waybill got = createTx.insertOrGetExisting(duplicate);
+        assertEquals(existing.waybillNo, got.waybillNo);
+        Integer rows = jdbc.queryForObject("SELECT COUNT(*) FROM waybills WHERE order_id=78", Integer.class);
+        assertEquals(1, rows);
     }
 }

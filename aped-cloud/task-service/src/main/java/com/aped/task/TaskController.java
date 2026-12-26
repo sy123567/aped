@@ -175,6 +175,22 @@ public class TaskController {
         return data;
     }
 
+    /** 按订单取运单：不存在返回 null；服务异常抛 Down。 */
+    private Map<String, Object> fetchWaybillByOrder(long orderId) {
+        Map<String, Object> resp;
+        try {
+            resp = billingClient.getWaybillByOrder(orderId);
+        } catch (FeignException e) {
+            if (e.status() == 404) return null;
+            throw new Down("计费服务");
+        } catch (Exception e) {
+            throw new Down("计费服务");
+        }
+        Map<String, Object> data = dataMap(resp);
+        if (data == null) throw new Down("计费服务");
+        return data;
+    }
+
     /** 按运单状态机推进状态：业务拒绝抛 BizDown（文案透传），服务异常抛 Down。 */
     private void setWaybillStatus(String no, Map<String, Object> body) {
         Map<String, Object> resp;
@@ -516,8 +532,16 @@ public class TaskController {
         Long taskId = asLongId(body.get("task_id"));
         PickupTask task = taskId == null ? null : store.pickupById(taskId);
         if (task == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
-        if ("已揽收".equals(task.getStatus())) return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
-        if (!"已接单".equals(task.getStatus()) && !"待接单".equals(task.getStatus())) {
+        boolean recoveringPickup = "已揽收".equals(task.getStatus());
+        if (recoveringPickup) {
+            try {
+                if (fetchWaybillByOrder(task.getOrderId()) != null) {
+                    return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
+                }
+            } catch (Down d) {
+                return degraded(d.service);
+            }
+        } else if (!"已接单".equals(task.getStatus()) && !"待接单".equals(task.getStatus())) {
             return fail("任务状态为「" + task.getStatus() + "」，不能揽收", HttpStatus.BAD_REQUEST);
         }
         double weight = jsNumber(body.get("weight"));
@@ -548,26 +572,47 @@ public class TaskController {
         wbReq.put("height", numOr0(body.get("height")));
         wbReq.put("pack", truthy(body.get("pack")));
 
-        TaskWriteTx.ClaimedPickup claimed;
         try {
-            claimed = writes.claimPickup(task.getId());
+            PickupTask latest = store.pickupById(task.getId());
+            if (latest == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
+            if ("已揽收".equals(latest.getStatus()) || recoveringPickup) {
+                if (fetchWaybillByOrder(latest.getOrderId()) != null) {
+                    return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
+                }
+                task = writes.resumePickup(latest.getId());
+            } else {
+                try {
+                    TaskWriteTx.ClaimedPickup claimed = writes.claimPickup(latest.getId());
+                    if (claimed == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
+                    task = claimed.task();
+                } catch (TaskWriteTx.Conflict e) {
+                    latest = store.pickupById(task.getId());
+                    if (latest != null && "已揽收".equals(latest.getStatus())
+                            && fetchWaybillByOrder(latest.getOrderId()) == null) {
+                        task = writes.resumePickup(latest.getId());
+                    } else if (latest != null && "已揽收".equals(latest.getStatus())) {
+                        return fail("该任务已揽收", HttpStatus.BAD_REQUEST);
+                    } else {
+                        return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
+                    }
+                }
+            }
         } catch (TaskWriteTx.Conflict e) {
             return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
+        } catch (Down d) {
+            return degraded(d.service);
         }
-        if (claimed == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
-        task = claimed.task();
+        if (task == null) return fail("揽收任务不存在", HttpStatus.NOT_FOUND);
 
         Map<String, Object> wb;
         try {
             Map<String, Object> resp = billingClient.createWaybill(wbReq);
             wb = dataMap(resp);
             if (wb == null) {
-                writes.revertPickup(task.getId(), claimed.previousStatus());
                 return degraded("计费服务");
             }
         } catch (FeignException e) {
-            writes.revertPickup(task.getId(), claimed.previousStatus());
-            // billing 侧 rate 降级时返回 503 degraded 体，原样透传
+            // 任务保持已揽收，重试走幂等建单；不回退别人正在进行的揽收。
             if (e.status() == 503) {
                 String err = feignError(e);
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -578,7 +623,6 @@ public class TaskController {
             }
             return degraded("计费服务");
         } catch (Exception e) {
-            writes.revertPickup(task.getId(), claimed.previousStatus());
             return degraded("计费服务");
         }
         try {
@@ -875,8 +919,8 @@ public class TaskController {
         Long id = asLongId(body.get("id"));
         DeliveryTask t = id == null ? null : store.deliveryById(id);
         if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
-        if ("已签收".equals(t.getStatus())) return fail("该任务已签收", HttpStatus.BAD_REQUEST);
-        if (!"待派送".equals(t.getStatus()) && !"派送中".equals(t.getStatus())) {
+        boolean recoveringSign = "已签收".equals(t.getStatus());
+        if (!recoveringSign && !"待派送".equals(t.getStatus()) && !"派送中".equals(t.getStatus())) {
             return fail("任务状态为「" + t.getStatus() + "」，不能签收", HttpStatus.BAD_REQUEST);
         }
         String signer = asString(body.get("signer"));
@@ -885,14 +929,38 @@ public class TaskController {
         if (signWay == null) signWay = "本人签收";
 
         String signedAt = TaskStore.now();
-        // 先在本地任务行锁里决出胜者，只有签收成功才改运单。
+        // 先在本地任务行锁里决出胜者，只有签收成功才改运单。已签收但运单未跟上时允许重试。
         try {
-            t = writes.signDelivery(id, signer, signWay, signedAt);
+            if (recoveringSign) {
+                t = writes.resumeSignedDelivery(id);
+            } else {
+                try {
+                    t = writes.signDelivery(id, signer, signWay, signedAt);
+                } catch (TaskWriteTx.Conflict e) {
+                    DeliveryTask latest = store.deliveryById(id);
+                    if (latest != null && "已签收".equals(latest.getStatus())) {
+                        t = writes.resumeSignedDelivery(id);
+                        recoveringSign = true;
+                    } else {
+                        return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
+                    }
+                }
+            }
         } catch (TaskWriteTx.Conflict e) {
             return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
         }
         if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
+        if (t.getSignedAt() != null) signedAt = t.getSignedAt();
+        if (t.getSigner() != null) signer = t.getSigner();
+        if (t.getSignWay() != null) signWay = t.getSignWay();
         try {
+            Map<String, Object> waybill = fetchWaybill(t.getWaybillNo());
+            if (recoveringSign && waybill != null && "已签收".equals(String.valueOf(waybill.get("status")))) {
+                return fail("该任务已签收", HttpStatus.BAD_REQUEST);
+            }
+            if (waybill != null && "异常".equals(String.valueOf(waybill.get("status")))) {
+                return fail("运单状态为「异常」，不能签收", HttpStatus.BAD_REQUEST);
+            }
             Map<String, Object> st = new LinkedHashMap<>();
             st.put("to", "已签收");
             st.put("signed_at", signedAt);
@@ -926,7 +994,11 @@ public class TaskController {
         Long id = asLongId(body.get("id"));
         DeliveryTask t = id == null ? null : store.deliveryById(id);
         if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
-        if ("已签收".equals(t.getStatus()) || "派送异常".equals(t.getStatus())) {
+        if ("已签收".equals(t.getStatus())) {
+            return fail("任务状态为「已签收」，不能再登记派送异常", HttpStatus.BAD_REQUEST);
+        }
+        boolean recoveringFail = "派送异常".equals(t.getStatus());
+        if (!recoveringFail && !"待派送".equals(t.getStatus()) && !"派送中".equals(t.getStatus())) {
             return fail("任务状态为「" + t.getStatus() + "」，不能再登记派送异常", HttpStatus.BAD_REQUEST);
         }
         String type = asString(body.get("type"));
@@ -938,11 +1010,33 @@ public class TaskController {
         String desc = rawDesc == null ? "派送异常登记" : rawDesc;
 
         try {
-            t = writes.failDelivery(id);
+            if (recoveringFail) {
+                t = writes.resumeFailedDelivery(id);
+            } else {
+                try {
+                    t = writes.failDelivery(id);
+                } catch (TaskWriteTx.Conflict e) {
+                    DeliveryTask latest = store.deliveryById(id);
+                    if (latest != null && "派送异常".equals(latest.getStatus())) {
+                        t = writes.resumeFailedDelivery(id);
+                        recoveringFail = true;
+                    } else {
+                        return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
+                    }
+                }
+            }
         } catch (TaskWriteTx.Conflict e) {
             return fail(e.getMessage(), HttpStatus.BAD_REQUEST);
         }
         if (t == null) return fail("派件任务不存在", HttpStatus.NOT_FOUND);
+        try {
+            Map<String, Object> waybill = fetchWaybill(t.getWaybillNo());
+            if (waybill != null && "已签收".equals(String.valueOf(waybill.get("status")))) {
+                return fail("运单已签收，不能改成异常", HttpStatus.BAD_REQUEST);
+            }
+        } catch (Down d) {
+            return degraded(d.service);
+        }
         try {
             Map<String, Object> ex = new LinkedHashMap<>();
             ex.put("waybill_no", t.getWaybillNo());
