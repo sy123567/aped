@@ -11,7 +11,7 @@
 # 各服务通过环境变量连中间件（见各服务 application.yml 的 ${MYSQL_HOST} / ${REDIS_HOST} 占位）；
 # Eureka 注册地址与实例主机名同样由环境变量覆盖，容器之间用服务名互相访问。
 # 镜像构建用 BuildKit 缓存挂载共享 Maven 本地库，多服务构建不用重复下载依赖。
-# 入口：http://localhost:8080/api ，账号 admin / 123456。
+# 入口：http://localhost:8080/api。数据库、RabbitMQ、JWT 与内部令牌必须通过环境变量注入。
 
 x-common-service: &common-service
   build:
@@ -37,17 +37,18 @@ services:
     image: mysql:8.0
     container_name: aped-mysql
     environment:
-      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set}
+      APED_DB_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       MYSQL_DATABASE: aped_auth
     ports:
-      # 宿主机端口可配：本机 3306 已被占用时，用 MYSQL_PORT=3307 docker compose up -d；
+      # 宿主机端口可配：本机 3306 已被占用时，用 MYSQL_BIND=127.0.0.1:3307 docker compose up -d；
       # 容器内端口始终是 3306（各服务连 mysql:3306，不受这个变量影响）。
-      - "${MYSQL_PORT:-3306}:3306"
+      - "${MYSQL_BIND:-127.0.0.1:3306}:3306"
     volumes:
       - mysql-data:/var/lib/mysql
-      - ./docker/mysql/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+      - ./docker/mysql/init.sh:/docker-entrypoint-initdb.d/01-init.sh:ro
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-proot123"]
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p$${MYSQL_ROOT_PASSWORD}"]
       interval: 5s
       timeout: 3s
       retries: 40
@@ -57,7 +58,7 @@ services:
     image: redis:7-alpine
     container_name: aped-redis
     ports:
-      - "6379:6379"
+      - "${REDIS_BIND:-127.0.0.1:6379}:6379"
     volumes:
       - redis-data:/data
     healthcheck:
@@ -72,10 +73,10 @@ services:
     container_name: aped-rabbitmq
     environment:
       RABBITMQ_DEFAULT_USER: aped
-      RABBITMQ_DEFAULT_PASS: aped123
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "${RABBITMQ_BIND:-127.0.0.1:5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_BIND:-127.0.0.1:15672}:15672"
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
@@ -145,13 +146,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       REDIS_HOST: redis
       REDIS_PORT: 6379
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
@@ -171,13 +172,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: order-service
       PORT: 8101
@@ -195,13 +196,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: customer-service
       PORT: 8102
@@ -219,13 +220,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: rate-service
       PORT: 8103
@@ -243,13 +244,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: billing-service
       PORT: 8104
@@ -267,13 +268,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: dispatch-service
       PORT: 8105
@@ -291,13 +292,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: task-service
       PORT: 8106
@@ -315,13 +316,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: exception-service
       PORT: 8107
@@ -339,13 +340,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: claim-service
       PORT: 8108
@@ -363,13 +364,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: track-service
       PORT: 8109
@@ -387,13 +388,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: report-service
       PORT: 8110
@@ -411,13 +412,13 @@ services:
       MYSQL_HOST: mysql
       MYSQL_PORT: 3306
       MYSQL_USER: aped
-      MYSQL_PASSWORD: aped123
+      MYSQL_PASSWORD: ${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}
       APED_JWT_SECRET: ${APED_JWT_SECRET:?APED_JWT_SECRET must be set}
       APED_INTERNAL_TOKEN: ${APED_INTERNAL_TOKEN:?APED_INTERNAL_TOKEN must be set}
       RABBITMQ_HOST: rabbitmq
       RABBITMQ_PORT: 5672
       RABBITMQ_USER: aped
-      RABBITMQ_PASSWORD: aped123
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?RABBITMQ_PASSWORD must be set}
       EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://eureka:8761/eureka/
       EUREKA_INSTANCE_HOSTNAME: notify-service
       PORT: 8111

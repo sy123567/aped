@@ -55,7 +55,7 @@ bash stop-all.sh
 
 ## Docker 一键部署（2026-12-08）
 
-不用本地装 JDK/Maven/MySQL/Redis，一条命令拉起全部 17 个容器：MySQL 8.0（12 个业务库，首次启动自动建库建账号，见 `docker/mysql/init.sql`）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台 http://localhost:15672，账号 aped/aped123；轨迹与通知经各服务本地 Outbox 投递，带 publisher confirm、消费幂等、重试与死信队列）+ Eureka + 网关 + 12 个微服务。
+不用本地装 JDK/Maven/MySQL/Redis，一条命令拉起全部 17 个容器：MySQL 8.0（12 个业务库，首次启动自动建库建账号，见 `docker/mysql/init.sh`）+ Redis 7（token 黑名单 / pwdv）+ RabbitMQ 3.13（管理台默认只绑定本机，凭据通过环境变量注入；轨迹与通知经各服务本地 Outbox 投递，带 publisher confirm、消费幂等、重试与死信队列）+ Eureka + 网关 + 12 个微服务。
 
 ```bash
 cd aped-cloud
@@ -71,9 +71,9 @@ docker compose down -v           # 连数据卷一起删（恢复全新状态，
 ```
 
 - 只起中间件、服务本地跑也行：`docker compose up -d mysql redis rabbitmq`，再 `bash start-all.sh`（会预检 3306 / 5672）。`MYSQL_PASSWORD`、`APED_JWT_SECRET`、`APED_INTERNAL_TOKEN` 必须事先设置，未设置则启动失败。
-- 端口：默认只把网关 8080 作为业务入口暴露到宿主机。业务服务 8100–8111 只在 compose 内网互通，避免绕过网关直连伪造身份。MySQL 3306（宿主机端口可用 `MYSQL_PORT` 改）、Redis 6379、RabbitMQ 5672/15672 仍暴露，便于本机工具连接；生产部署应再收紧。Eureka 8761 默认不暴露，需要看板时在 compose 里自行打开。
+- 端口：默认只把网关 8080 作为业务入口暴露到宿主机。业务服务 8100–8111 只在 compose 内网互通，避免绕过网关直连伪造身份。MySQL、Redis、RabbitMQ 默认只绑定宿主机回环地址，可用 `*_BIND` 环境变量显式调整。生产部署应继续交给网络策略控制。Eureka 8761 默认不暴露，需要看板时在 compose 里自行打开。
 - 密钥：`application.yml`、`docker-compose.yml`、`start-all.sh` 都不提供 JWT / 内部令牌默认值。启动前必须设置 `APED_JWT_SECRET` 与 `APED_INTERNAL_TOKEN`，例如 `APED_JWT_SECRET=... APED_INTERNAL_TOKEN=... docker compose up --build -d`。
-- 账号：admin / 123456（其余角色账号与原版一致）。
+- 演示账号仍沿用原始种子数据，生产环境必须在初始化前替换种子口令。
 - 镜像构建：`Dockerfile` 多阶段构建（Maven 打包 + JRE 运行），用 BuildKit 缓存挂载共享 Maven 本地库；各服务用同一个 Dockerfile，只换 `--build-arg MODULE=<服务名>`。构建上下文必须用 `COPY . .`（父 pom 的 `<modules>` 列了全部 14 个模块，只拷父 pom + 当前模块会报子模块不存在、构建失败，2026-12-09 Windows 实测）；不需要的东西由 `.dockerignore` 排除（target/、logs/、perf/ 原始压测数据等）。
 - 鉴权与对账测试（不连 MySQL/Redis，Mockito 替身，见 `auth-service/src/test/.../AuthPasswordTest.java` 与 `claim-service/src/test/.../ClaimReconcilerScheduleTest.java`）：改密码后旧 token 立即失效（pwdv 校验）、新密码登录成功、旧密码登录失败、原密码错误/新密码过短被拒、退出登录后旧 token 进黑名单；定时对账 `scheduled()` 每轮跑完更新上轮汇总、`/internal/reconcile/run` 与 `/last` 两个内部接口返回一致。跑法：`mvn -pl auth-service,claim-service -am test -Dtest='AuthPasswordTest,ClaimReconcilerTest,ClaimReconcilerScheduleTest' -DfailIfNoTests=false`（既有 `ClaimReconcilerTest` 19 个用例覆盖对账决策全分支）。
 - 容器之间用服务名互相访问（mysql / redis / eureka），Eureka 注册地址与实例主机名由 compose 的环境变量覆盖，application.yml 里的 localhost 默认值只用于本地跑。

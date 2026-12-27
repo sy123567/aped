@@ -16,8 +16,9 @@ export JAVA_TOOL_OPTIONS="-Djava.net.preferIPv6Addresses=true -Xmx${APED_XMX:-25
 mkdir -p logs
 
 # 密钥必须显式注入；未设置直接失败，不回退到可预测默认值。
+export MYSQL_PASSWORD="${MYSQL_PASSWORD:-${APED_DB_PASSWORD:-}}"
 if [ -z "${MYSQL_PASSWORD:-}" ]; then
-  echo "未设置 MYSQL_PASSWORD" >&2
+  echo "未设置 MYSQL_PASSWORD 或 APED_DB_PASSWORD" >&2
   exit 1
 fi
 if [ -z "${APED_JWT_SECRET:-}" ]; then
@@ -29,7 +30,11 @@ if [ -z "${APED_INTERNAL_TOKEN:-}" ]; then
   exit 1
 fi
 export RABBITMQ_USER="${RABBITMQ_USER:-aped}"
-export RABBITMQ_PASSWORD="${RABBITMQ_PASSWORD:-aped123}"
+if [ -z "${RABBITMQ_PASSWORD:-}" ]; then
+  echo "未设置 RABBITMQ_PASSWORD" >&2
+  exit 1
+fi
+export RABBITMQ_PASSWORD
 
 # 0) MySQL / RabbitMQ 预检：库与轨迹通知投递都依赖它们。
 if ! (exec 3<>/dev/tcp/127.0.0.1/3306) 2>/dev/null; then
