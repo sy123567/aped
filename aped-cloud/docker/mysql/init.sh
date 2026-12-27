@@ -1,9 +1,13 @@
--- aped-cloud MySQL 初始化（2026-12-08）：建 12 个业务库 + 应用账号。
--- 仅在 mysql 数据卷首次创建时执行一次（docker-entrypoint-initdb.d 机制）；
--- 各服务 JDBC URL 带 createDatabaseIfNotExist=true，即使跳过本脚本库也会自动建，
--- 但应用账号 aped 必须由本脚本创建（否则服务连不上库）。
--- 字符集 utf8mb4：客户名、地址等中文正常存取。
+#!/usr/bin/env bash
+set -euo pipefail
 
+: "${MYSQL_ROOT_PASSWORD:?MYSQL_ROOT_PASSWORD must be set}"
+: "${APED_DB_PASSWORD:?APED_DB_PASSWORD must be set}"
+
+# Escape single quotes before embedding the password in the one-time bootstrap SQL.
+escaped_db_password=${APED_DB_PASSWORD//\'/\'\'}
+
+mysql --protocol=socket -uroot -p"${MYSQL_ROOT_PASSWORD}" <<SQL
 CREATE DATABASE IF NOT EXISTS aped_auth CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE DATABASE IF NOT EXISTS aped_customer CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE DATABASE IF NOT EXISTS aped_order CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -17,8 +21,8 @@ CREATE DATABASE IF NOT EXISTS aped_track CHARACTER SET utf8mb4 COLLATE utf8mb4_u
 CREATE DATABASE IF NOT EXISTS aped_report CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE DATABASE IF NOT EXISTS aped_notify CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
--- 应用账号：仅限 aped_ 开头的库（`\_` 转义下划线，否则 _ 是通配符）。
--- 密码 aped123 与 docker-compose.yml 里 MYSQL_PASSWORD 一致；仅本地开发默认值，生产须改。
-CREATE USER IF NOT EXISTS 'aped'@'%' IDENTIFIED BY 'aped123';
-GRANT ALL PRIVILEGES ON `aped\_%`.* TO 'aped'@'%';
+CREATE USER IF NOT EXISTS 'aped'@'%' IDENTIFIED BY '${escaped_db_password}';
+ALTER USER 'aped'@'%' IDENTIFIED BY '${escaped_db_password}';
+GRANT ALL PRIVILEGES ON \`aped\_%\`.* TO 'aped'@'%';
 FLUSH PRIVILEGES;
+SQL
