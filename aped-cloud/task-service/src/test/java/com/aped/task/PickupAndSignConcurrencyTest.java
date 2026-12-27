@@ -308,6 +308,25 @@ class PickupAndSignConcurrencyTest {
     }
 
     @Test
+    void pickupDoesNotCreateWaybillWhenCancellationWinsBeforeReservation() throws Exception {
+        PickupTask task = writes.assignPickup(93L, 2L);
+        writes.acceptPickup(task.getId());
+        orderStatuses.put(93L, "已取消");
+
+        var result = mvc.perform(MockMvcRequestBuilders.post("/pickup")
+                        .header("Authorization", "Bearer " + token())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"task_id\":" + task.getId() + ",\"weight\":1.2}"))
+                .andReturn();
+
+        assertEquals(400, result.getResponse().getStatus());
+        assertEquals("已取消", orderStatuses.get(93L));
+        assertEquals(0, waybillCreates.get());
+        assertEquals("待接单", jdbc.queryForObject(
+                "SELECT status FROM pickup_tasks WHERE id=?", String.class, task.getId()));
+    }
+
+    @Test
     void concurrentSignAndFailKeepTaskAndWaybillAligned() throws Exception {
         DeliveryTask task = writes.assignDelivery("WB8801", 2L, "收件人", "地址");
         waybillStatus.put("WB8801", "派送中");

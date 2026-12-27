@@ -561,6 +561,24 @@ public class TaskController {
             }
         }
 
+        /*
+         * Reserve the order before creating a waybill.  Cancellation and pickup
+         * live in different services, so the order row is the only shared
+         * serialization point.  A read followed by create-waybill followed by
+         * status-update leaves a window in which a cancellation can commit and
+         * a cancelled order still receives a waybill.  The conditional status
+         * transition closes that window: whichever request wins the order row
+         * lock determines the terminal direction.  If the downstream call
+         * fails, the order remains "已揽收" and a retry can safely finish it.
+         */
+        try {
+            markOrderPickedUp(task.getOrderId());
+        } catch (BizDown bd) {
+            return fail(bd.getMessage(), bd.status);
+        } catch (Down d) {
+            return degraded(d.service);
+        }
+
         Map<String, Object> wbReq = new LinkedHashMap<>();
         wbReq.put("orderId", task.getOrderId());
         wbReq.put("customerId", order.get("customer_id"));
