@@ -8,6 +8,7 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
   cloud:
     gateway:
       server:
@@ -108,3 +109,10 @@ aped:
   jwt:
     # 与 auth-service 必须一致；仅本地开发默认值，生产部署须经环境变量覆盖
     secret: ${APED_JWT_SECRET}
+  gateway:
+    redis-auth-fail-open: ${APED_REDIS_AUTH_FAIL_OPEN:false}
+    rate-limit:
+      enabled: ${APED_RATE_LIMIT_ENABLED:true}
+      window-ms: ${APED_RATE_LIMIT_WINDOW_MS:60000}
+      auth-requests: ${APED_RATE_LIMIT_AUTH_REQUESTS:20}
+      api-requests: ${APED_RATE_LIMIT_API_REQUESTS:600}
