@@ -67,6 +67,7 @@ class PickupAndSignConcurrencyTest {
     private final ConcurrentHashMap<Long, Map<String, Object>> waybillsByOrder = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> waybillStatus = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, String> orderStatuses = new ConcurrentHashMap<>();
+    private final Object orderStatusLock = new Object();
     private final AtomicInteger waybillCreates = new AtomicInteger();
     private final AtomicBoolean failNextWaybillStatus = new AtomicBoolean();
     private final AtomicBoolean failNextExceptionCreate = new AtomicBoolean();
@@ -91,7 +92,9 @@ class PickupAndSignConcurrencyTest {
             order.put("sender", "张三");
             order.put("recv_name", "收件人");
             order.put("recv_addr", "杭州市西湖区");
-            order.put("status", orderStatuses.getOrDefault(id, "待揽收"));
+            synchronized (orderStatusLock) {
+                order.put("status", orderStatuses.getOrDefault(id, "待揽收"));
+            }
             return Map.of("ok", true, "data", order);
         });
         when(orderClient.setStatus(anyLong(), any())).thenAnswer(inv -> {
@@ -100,11 +103,13 @@ class PickupAndSignConcurrencyTest {
             Map<String, Object> body = inv.getArgument(1);
             String expected = body.get("expected") == null ? null : String.valueOf(body.get("expected"));
             String status = String.valueOf(body.get("status"));
-            String current = orderStatuses.getOrDefault(id, "待揽收");
-            if (expected != null && !expected.equals(current)) {
-                throw badRequest("订单状态为「" + current + "」，不能变更为「" + status + "」");
+            synchronized (orderStatusLock) {
+                String current = orderStatuses.getOrDefault(id, "待揽收");
+                if (expected != null && !expected.equals(current)) {
+                    throw badRequest("订单状态为「" + current + "」，不能变更为「" + status + "」");
+                }
+                orderStatuses.put(id, status);
             }
-            orderStatuses.put(id, status);
             return Map.of("ok", true, "data", Map.of("status", status));
         });
         when(billingClient.createWaybill(any())).thenAnswer(inv -> {
@@ -322,8 +327,71 @@ class PickupAndSignConcurrencyTest {
         assertEquals(400, result.getResponse().getStatus());
         assertEquals("已取消", orderStatuses.get(93L));
         assertEquals(0, waybillCreates.get());
-        assertEquals("待接单", jdbc.queryForObject(
+        assertEquals("已接单", jdbc.queryForObject(
                 "SELECT status FROM pickup_tasks WHERE id=?", String.class, task.getId()));
+    }
+
+    @Test
+    void concurrentPickupAndCancelCannotLeaveCancelledOrderWithWaybill() throws Exception {
+        String token = token();
+        for (int i = 0; i < 12; i++) {
+            long orderId = 200L + i;
+            PickupTask task = writes.assignPickup(orderId, 2L);
+            writes.acceptPickup(task.getId());
+            orderStatuses.put(orderId, "待揽收");
+            CountDownLatch start = new CountDownLatch(1);
+            CountDownLatch done = new CountDownLatch(2);
+            ExecutorService pool = Executors.newFixedThreadPool(2);
+            pool.submit(() -> {
+                try {
+                    start.await();
+                    mvc.perform(MockMvcRequestBuilders.post("/pickup")
+                                    .header("Authorization", "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{\"task_id\":" + task.getId() + ",\"weight\":1.2}"))
+                            .andReturn();
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    done.countDown();
+                }
+            });
+            pool.submit(() -> {
+                try {
+                    start.await();
+                    cancelIfPending(orderId);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                } finally {
+                    done.countDown();
+                }
+            });
+            start.countDown();
+            assertTrue(done.await(20, TimeUnit.SECONDS));
+            pool.shutdownNow();
+            String orderStatus = orderStatuses.get(orderId);
+            boolean hasWaybill = waybillsByOrder.containsKey(orderId);
+            assertTrue(!("已取消".equals(orderStatus) && hasWaybill),
+                    "cancelled order " + orderId + " must not keep a waybill");
+            if ("已取消".equals(orderStatus)) {
+                assertEquals(false, hasWaybill);
+            } else {
+                assertEquals("已揽收", orderStatus);
+                assertEquals(true, hasWaybill);
+            }
+        }
+    }
+
+    /** 模拟订单取消：仅待派单/待揽收可取消，与揽收的 expected=待揽收 推进互斥。 */
+    private boolean cancelIfPending(long orderId) {
+        synchronized (orderStatusLock) {
+            String current = orderStatuses.getOrDefault(orderId, "待揽收");
+            if ("待派单".equals(current) || "待揽收".equals(current)) {
+                orderStatuses.put(orderId, "已取消");
+                return true;
+            }
+            return false;
+        }
     }
 
     @Test
