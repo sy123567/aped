@@ -58,7 +58,7 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
-      - name: Create databases
+      - name: Create databases and application user
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq mysql-client
@@ -75,6 +75,12 @@ jobs:
           CREATE DATABASE IF NOT EXISTS aped_track CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
           CREATE DATABASE IF NOT EXISTS aped_report CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
           CREATE DATABASE IF NOT EXISTS aped_notify CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+<<<<<<< HEAD
+=======
+          CREATE USER IF NOT EXISTS 'aped'@'%' IDENTIFIED BY 'aped123';
+          GRANT ALL PRIVILEGES ON `aped\_%`.* TO 'aped'@'%';
+          FLUSH PRIVILEGES;
+>>>>>>> c31421f (ci: keep one workflow after bootstrap script migration)
           SQL
       - name: Compile and test
         run: mvn -B test
