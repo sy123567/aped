@@ -38,7 +38,8 @@ import reactor.core.publisher.Mono;
  * TokenRevocation 共用同一套键）：
  * - 黑名单命中（已退出登录）→ 401；
  * - Redis 里有 pwdv 且与 token 自带的不一致（已改密）→ 401；
- * - Redis 读不到/不可用 → 放行（降级，与改动前行为一致），只记警告日志不断流。
+ * - Redis 读不到/不可用 → 默认返回 503，避免黑名单和改密状态因缓存故障被绕过；
+ *   仅在明确配置 APED_REDIS_AUTH_FAIL_OPEN=true 时才放行。
  */
 @Component
 public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
@@ -50,6 +51,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     private static final String PWDV_PREFIX = "aped:auth:pwdv:";
 
     private final ReactiveStringRedisTemplate redis;
+    private final boolean redisAuthFailOpen;
 
     // 照抄原版 server.js 的三组前缀与角色
     private static final List<String> BILLING_PATHS = List.of("/rates", "/pricing", "/billing");
@@ -65,29 +67,26 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     private final byte[] secret;
 
     public JwtAuthGlobalFilter(@Value("${aped.jwt.secret}") String secret,
-                               ObjectProvider<ReactiveStringRedisTemplate> redisProvider) {
+                               ObjectProvider<ReactiveStringRedisTemplate> redisProvider,
+                               @Value("${aped.gateway.redis-auth-fail-open:false}") boolean redisAuthFailOpen) {
         this.secret = secret.getBytes(StandardCharsets.UTF_8);
         this.redis = redisProvider.getIfAvailable();
+        this.redisAuthFailOpen = redisAuthFailOpen;
         if (this.redis == null) {
-            log.warn("ReactiveStringRedisTemplate 未装配，网关黑名单/pwdv 校验关闭（降级为仅验签）");
+            log.error("ReactiveStringRedisTemplate 未装配，网关黑名单/pwdv 校验不可用");
         }
     }
 
     @Override
     public int getOrder() {
-        return -100; // 在路由转发前执行（此时路径仍带 /gw/<服务> 前缀，本过滤器内做归一化）
+        return -100; // 在路由转发前执行
     }
 
     /**
-     * 路径归一化到服务内路径：/gw/<服务>/auth/login → /auth/login；
-     * /api/orders → /orders（批次 7 起的正式入口，与原版 server.js 的 /api 挂载一致）；
+     * 路径归一化到服务内路径：/api/orders → /orders（正式入口，与原版 server.js 的 /api 挂载一致）；
      * 其余路径原样返回。
      */
     private static String effectivePath(String rawPath) {
-        if (rawPath.startsWith("/gw/")) {
-            int secondSlash = rawPath.indexOf('/', 4);
-            if (secondSlash > 0) return rawPath.substring(secondSlash);
-        }
         if (rawPath.startsWith("/api/")) return rawPath.substring(4);
         if (rawPath.equals("/api")) return "/";
         return rawPath;
@@ -161,9 +160,17 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest req = exchange.getRequest();
         String path = effectivePath(req.getPath().value());
+        String traceId = req.getHeaders().getFirst("X-Trace-Id");
+        if (traceId == null || traceId.isBlank()) {
+            traceId = java.util.UUID.randomUUID().toString().replace("-", "");
+        }
+        final String tid = traceId;
 
         // 先剥除客户端自带的身份头（防伪造），后面只写网关自己验出的身份
-        ServerHttpRequest.Builder mutated = req.mutate().headers(h -> IDENTITY_HEADERS.forEach(h::remove));
+        ServerHttpRequest.Builder mutated = req.mutate().headers(h -> {
+            IDENTITY_HEADERS.forEach(h::remove);
+            h.set("X-Trace-Id", tid);
+        });
 
         boolean publicPath = path.equals("/ping") || path.equals("/auth/login") || path.equals("/health");
         if (publicPath) {
@@ -181,25 +188,23 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         if (claims == null) {
             return deny(exchange, HttpStatus.UNAUTHORIZED, "未登录或登录已过期");
         }
-        // Redis 黑名单 + pwdv 校验（2026-12-08）：黑名单命中或 pwdv 不一致都直接 401；
-        // Redis 不可用时放行（降级，与改动前行为一致），只记警告。
+        // Redis 黑名单 + pwdv 校验：黑名单命中或 pwdv 不一致都直接 401。
+        // 缓存不可用默认拒绝并返回 503，防止状态校验被静默绕过。
         Mono<Boolean> revokedMono;
         Mono<String> pwdvMono;
         if (redis == null) {
+            if (!redisAuthFailOpen) return deny(exchange, HttpStatus.SERVICE_UNAVAILABLE, "认证状态暂不可用");
             revokedMono = Mono.just(false);
             pwdvMono = Mono.just("");
         } else {
             revokedMono = redis.opsForValue().get(REVOKED_PREFIX + token)
                     .map("1"::equals)
                     .defaultIfEmpty(false)
-                    .onErrorResume(e -> {
-                        log.warn("Redis 黑名单校验失败，放行（降级）: {}", e.toString());
-                        return Mono.just(false);
-                    });
+                    .onErrorResume(e -> redisBoolError("Redis 黑名单校验失败", e));
             String uid = claims.get("uid");
             pwdvMono = uid == null ? Mono.just("") : redis.opsForValue().get(PWDV_PREFIX + uid)
                     .defaultIfEmpty("")
-                    .onErrorResume(e -> Mono.just(""));
+                    .onErrorResume(e -> redisStringError("Redis 口令版本校验失败", e));
         }
         return Mono.zip(revokedMono, pwdvMono).flatMap(t -> {
             if (t.getT1()) {
@@ -223,6 +228,47 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                 if (claims.get("eid") != null) h.set("X-User-Employee-Id", claims.get("eid"));
             });
             return chain.filter(exchange.mutate().request(mutated.build()).build());
-        });
+        }).onErrorResume(RedisAuthUnavailableException.class,
+                e -> redisAuthFailOpen ? continueAfterRedisFailure(exchange, chain, mutated, claims, path, tid)
+                        : deny(exchange, HttpStatus.SERVICE_UNAVAILABLE, "认证状态暂不可用"));
     }
+
+    private Mono<Boolean> redisBoolError(String message, Throwable cause) {
+        if (redisAuthFailOpen) {
+            log.warn("{}，按配置放行: {}", message, cause.toString());
+            return Mono.just(false);
+        }
+        log.error(message, cause);
+        return Mono.error(new RedisAuthUnavailableException());
+    }
+
+    private Mono<String> redisStringError(String message, Throwable cause) {
+        if (redisAuthFailOpen) {
+            log.warn("{}，按配置放行: {}", message, cause.toString());
+            return Mono.just("");
+        }
+        log.error(message, cause);
+        return Mono.error(new RedisAuthUnavailableException());
+    }
+
+    private Mono<Void> continueAfterRedisFailure(ServerWebExchange exchange, GatewayFilterChain chain,
+                                                 ServerHttpRequest.Builder mutated, Map<String, String> claims,
+                                                 String path, String tid) {
+        String role = claims.get("role");
+        List<String> roles = requiredRoles(path);
+        if (roles != null && !"admin".equals(role) && !roles.contains(role)) {
+            return deny(exchange, HttpStatus.FORBIDDEN, "当前角色（" + role + "）无此操作权限");
+        }
+        mutated.headers(h -> {
+            h.set("X-Trace-Id", tid);
+            h.set("X-User-Id", claims.get("uid"));
+            h.set("X-User-Name", claims.get("sub"));
+            h.set("X-User-Role", role);
+            if (claims.get("cid") != null) h.set("X-User-Customer-Id", claims.get("cid"));
+            if (claims.get("eid") != null) h.set("X-User-Employee-Id", claims.get("eid"));
+        });
+        return chain.filter(exchange.mutate().request(mutated.build()).build());
+    }
+
+    private static final class RedisAuthUnavailableException extends RuntimeException {}
 }

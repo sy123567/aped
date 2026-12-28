@@ -30,10 +30,12 @@ public class InternalTaskDataController {
 
     private final TaskStore store;
     private final BillingClient billingClient;
+    private final TaskWriteTx writes;
 
-    public InternalTaskDataController(TaskStore store, BillingClient billingClient) {
+    public InternalTaskDataController(TaskStore store, BillingClient billingClient, TaskWriteTx writes) {
         this.store = store;
         this.billingClient = billingClient;
+        this.writes = writes;
     }
 
     private static ResponseEntity<Map<String, Object>> degraded(String service) {
@@ -53,16 +55,7 @@ public class InternalTaskDataController {
         String reason = body.get("reason") instanceof String s ? s : "订单取消";
         int rolled = 0;
         if (orderId != null) {
-            synchronized (store.lock) {
-                for (PickupTask t : store.pickupTasks()) {
-                    if (t.getOrderId() == orderId && "待接单".equals(t.getStatus())) {
-                        t.setStatus("已回滚");
-                        t.setRollbackReason(reason);
-                        store.savePickup(t);
-                        rolled++;
-                    }
-                }
-            }
+            rolled = writes.rollbackPendingByOrder(orderId, reason);
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", Map.of("rolled_back", rolled)));
     }
@@ -74,10 +67,8 @@ public class InternalTaskDataController {
         // 先快照任务行，避免持锁做 Feign 调用
         List<PickupTask> pickups;
         List<DeliveryTask> deliveries;
-        synchronized (store.lock) {
-            pickups = new ArrayList<>(store.pickupTasks());
-            deliveries = new ArrayList<>(store.deliveryTasks());
-        }
+        pickups = new ArrayList<>(store.pickupTasks());
+        deliveries = new ArrayList<>(store.deliveryTasks());
         // 已签收派件任务涉及的运单行（promise_time/signed_at）经 billing 取，缓存复用
         Map<String, Map<String, Object>> wbCache = new HashMap<>();
         try {
@@ -147,21 +138,19 @@ public class InternalTaskDataController {
     @GetMapping("/internal/transit-logs")
     public ResponseEntity<?> transitLogs() {
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            for (TransitLog t : store.transitLogs()) { // 插入序=id 升序，排序由消费方按需处理
-                Employee e = store.employeeById(t.getOperatorId());
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("id", t.getId());
-                m.put("waybill_no", t.getWaybillNo());
-                m.put("node", t.getNode());
-                m.put("next_hop", t.getNextHop());
-                m.put("flight", t.getFlight());
-                m.put("operator_id", t.getOperatorId());
-                m.put("security", t.getSecurity());
-                m.put("created_at", t.getCreatedAt());
-                m.put("operator", e == null ? null : e.getName());
-                out.add(m);
-            }
+        for (TransitLog t : store.transitLogs()) { // 插入序=id 升序，排序由消费方按需处理
+            Employee e = store.employeeById(t.getOperatorId());
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", t.getId());
+            m.put("waybill_no", t.getWaybillNo());
+            m.put("node", t.getNode());
+            m.put("next_hop", t.getNextHop());
+            m.put("flight", t.getFlight());
+            m.put("operator_id", t.getOperatorId());
+            m.put("security", t.getSecurity());
+            m.put("created_at", t.getCreatedAt());
+            m.put("operator", e == null ? null : e.getName());
+            out.add(m);
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
@@ -172,18 +161,16 @@ public class InternalTaskDataController {
     public ResponseEntity<?> boardStats() {
         String today = LocalDate.now().toString(); // date(x)=date('now','localtime') 的日期部分
         long todayPickups = 0, todaySigns = 0;
-        synchronized (store.lock) {
-            for (PickupTask t : store.pickupTasks()) {
-                if ("已揽收".equals(t.getStatus()) && t.getAssignedAt() != null
-                        && t.getAssignedAt().length() >= 10 && t.getAssignedAt().substring(0, 10).equals(today)) {
-                    todayPickups++;
-                }
+        for (PickupTask t : store.pickupTasks()) {
+            if ("已揽收".equals(t.getStatus()) && t.getAssignedAt() != null
+                    && t.getAssignedAt().length() >= 10 && t.getAssignedAt().substring(0, 10).equals(today)) {
+                todayPickups++;
             }
-            for (DeliveryTask t : store.deliveryTasks()) {
-                if ("已签收".equals(t.getStatus()) && t.getSignedAt() != null
-                        && t.getSignedAt().length() >= 10 && t.getSignedAt().substring(0, 10).equals(today)) {
-                    todaySigns++;
-                }
+        }
+        for (DeliveryTask t : store.deliveryTasks()) {
+            if ("已签收".equals(t.getStatus()) && t.getSignedAt() != null
+                    && t.getSignedAt().length() >= 10 && t.getSignedAt().substring(0, 10).equals(today)) {
+                todaySigns++;
             }
         }
         Map<String, Object> data = new LinkedHashMap<>();

@@ -1,0 +1,3 @@
+com.aped.common.ApedCommonAutoConfiguration
+com.aped.common.outbox.OutboxAutoConfiguration
+com.aped.common.outbox.RabbitConsumerAutoConfiguration

@@ -19,6 +19,7 @@
     <description>AEPDS 航空快递揽收与派送管理系统 — Spring Boot + Spring Cloud 微服务版（全量迁移自 Node/Express 单体）</description>
 
     <modules>
+        <module>aped-common</module>
         <module>eureka-server</module>
         <module>gateway-service</module>
         <module>auth-service</module>
@@ -49,6 +50,11 @@
                 <version>${spring-cloud.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <dependency>
+                <groupId>com.aped</groupId>
+                <artifactId>aped-common</artifactId>
+                <version>${project.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

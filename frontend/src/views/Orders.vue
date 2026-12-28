@@ -9,6 +9,12 @@ const msg = ref('');
 const err = ref('');
 const loading = ref(false);
 const busy = ref(false);
+const submitIdemKey = ref('');
+
+function newIdemKey() {
+  if (globalThis.crypto?.randomUUID) return crypto.randomUUID();
+  return 'ord-' + Date.now() + '-' + Math.random().toString(16).slice(2);
+}
 const form = ref({
   customer_id: null, sender: '', recv_name: '', recv_phone: '', recv_addr: '', category: '',
   weight: '', length: '', width: '', height: '', insured: '', product: '隔日达', slot: '10:00-12:00',
@@ -49,12 +55,14 @@ async function submit() {
   if (!form.value.slot) { err.value = '请选择取件时段'; return; }
   if (form.value.weight && (Number(form.value.weight) <= 0 || Number(form.value.weight) > 1000)) { err.value = '预估重量须在 0.01~1000kg'; return; }
   busy.value = true;
+  if (!submitIdemKey.value) submitIdemKey.value = newIdemKey();
   try {
     const d = await api.createOrder({
       ...form.value,
       weight: form.value.weight ? Number(form.value.weight) : null,
       customer_id: form.value.customer_id,
-    });
+    }, submitIdemKey.value);
+    submitIdemKey.value = '';
     msg.value = `下单成功：${d.order_no}，预估运费 ${fmt(d.est_fee)}（${d.zone_label}）${d.area_note ? '｜' + d.area_note : ''}`;
     form.value = {
       customer_id: form.value.customer_id, sender: form.value.sender, recv_name: '', recv_phone: '', recv_addr: '', category: '',

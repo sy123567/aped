@@ -69,13 +69,16 @@ public class BillingStore {
     private final BillItemRepository itemRepo;
     private final ReceiptRepository receiptRepo;
     private final WaybillRepository waybillRepo;
+    private final BillingNoAllocator allocator;
 
     public BillingStore(BillRepository billRepo, BillItemRepository itemRepo,
-                        ReceiptRepository receiptRepo, WaybillRepository waybillRepo) {
+                        ReceiptRepository receiptRepo, WaybillRepository waybillRepo,
+                        BillingNoAllocator allocator) {
         this.billRepo = billRepo;
         this.itemRepo = itemRepo;
         this.receiptRepo = receiptRepo;
         this.waybillRepo = waybillRepo;
+        this.allocator = allocator;
     }
 
     /** 全店单一锁：出账/冻结/核销都是多行写，按原版 tx() 的串行语义处理。 */
@@ -119,12 +122,50 @@ public class BillingStore {
         return waybillRepo.findByWaybillNo(no).orElse(null);
     }
 
+    Waybill waybillByOrderId(Long orderId) {
+        if (orderId == null) return null;
+        return waybillRepo.findByOrderId(orderId).orElse(null);
+    }
+
+    Waybill lockWaybillByOrderId(Long orderId) {
+        if (orderId == null) return null;
+        return waybillRepo.findByOrderIdForUpdate(orderId).orElse(null);
+    }
+
+    Waybill lockWaybill(String no) {
+        return waybillRepo.findByWaybillNoForUpdate(no).orElse(null);
+    }
+
     Bill billById(long id) {
         return billRepo.findById(id).orElse(null);
     }
 
+    Bill lockBill(long id) {
+        return billRepo.findForUpdate(id).orElse(null);
+    }
+
+    Bill lockBillByCustomerPeriod(long customerId, String period) {
+        return billRepo.findByCustomerIdAndPeriodForUpdate(customerId, period).orElse(null);
+    }
+
+    Bill billByCustomerPeriod(long customerId, String period) {
+        return billRepo.findByCustomerIdAndPeriod(customerId, period).orElse(null);
+    }
+
     BillItem itemById(long id) {
         return itemRepo.findById(id).orElse(null);
+    }
+
+    BillItem lockItem(long id) {
+        return itemRepo.findForUpdate(id).orElse(null);
+    }
+
+    String nextBillNo() {
+        return allocator.next("BILL", "BILL", 4);
+    }
+
+    String nextWaybillNo() {
+        return allocator.next("WB", "88", 5);
     }
 
     List<BillItem> itemsOf(long billId) {

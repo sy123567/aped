@@ -121,9 +121,7 @@ public class ClaimReconciler {
     public Summary reconcile() {
         Summary s = new Summary();
         List<Claim> claims;
-        synchronized (ClaimStore.lock) {
-            claims = new ArrayList<>(store.all());
-        }
+        claims = new ArrayList<>(store.all());
         s.scanned = claims.size();
         for (Claim c : claims) {
             try {

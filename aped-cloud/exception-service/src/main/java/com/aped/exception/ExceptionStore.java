@@ -35,10 +35,13 @@ public class ExceptionStore {
 
     private final ExceptionRepository exceptions;
     private final ExceptionEventRepository events;
+    private final org.springframework.beans.factory.ObjectProvider<ExceptionCreateTx> createTx;
 
-    public ExceptionStore(ExceptionRepository exceptions, ExceptionEventRepository events) {
+    public ExceptionStore(ExceptionRepository exceptions, ExceptionEventRepository events,
+                          org.springframework.beans.factory.ObjectProvider<ExceptionCreateTx> createTx) {
         this.exceptions = exceptions;
         this.events = events;
+        this.createTx = createTx;
     }
 
     /* ---------------- 异常单 ---------------- */
@@ -60,6 +63,10 @@ public class ExceptionStore {
         return exceptions.findById(id).orElse(null);
     }
 
+    public ExceptionRecord lockById(long id) {
+        return exceptions.findForUpdate(id).orElse(null);
+    }
+
     /** 登记异常单：status='待处理'、severity 默认 '中度'、photos/closed_at 为空（原版默认值）。 */
     @Transactional
     public ExceptionRecord create(String waybillNo, String type, String photos, String descText) {
@@ -73,6 +80,33 @@ public class ExceptionStore {
         r.setClosedAt(null);
         r.setSeverity("中度");
         return exceptions.save(r);
+    }
+
+    /**
+     * 同一运单若已有未关闭异常单则返回该单。并发插入靠未关闭运单唯一约束挡住，
+     * 冲突后在新事务读取已有单。
+     */
+    public ExceptionRecord createOrGetOpen(String waybillNo, String type, String photos, String descText) {
+        ExceptionCreateTx tx = createTx.getIfAvailable();
+        if (tx == null) {
+            return create(waybillNo, type, photos, descText);
+        }
+        try {
+            return tx.insertLocked(waybillNo, type, photos, descText);
+        } catch (org.springframework.dao.DataIntegrityViolationException
+                 | org.springframework.dao.CannotAcquireLockException e) {
+            for (int i = 0; i < 8; i++) {
+                ExceptionRecord raced = tx.findOpen(waybillNo);
+                if (raced != null) return raced;
+                try {
+                    Thread.sleep(20);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+            throw e;
+        }
     }
 
     /** 回写异常单（关闭/理赔回写的状态、severity、closed_at 变更）。 */

@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,11 +33,13 @@ public class WaybillController {
 
     private final BillingStore store;
     private final RateClient rateClient;
+    private final WaybillCreateTx createTx;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public WaybillController(BillingStore store, RateClient rateClient) {
+    public WaybillController(BillingStore store, RateClient rateClient, WaybillCreateTx createTx) {
         this.store = store;
         this.rateClient = rateClient;
+        this.createTx = createTx;
     }
 
     private static ResponseEntity<Map<String, Object>> fail(String msg, HttpStatus status) {
@@ -58,6 +61,12 @@ public class WaybillController {
         Map<String, Object> body = b == null ? Map.of() : b;
 
         Long orderId = asLong(body.get("orderId"));
+        if (orderId != null) {
+            Waybill existing = createTx.findByOrderId(orderId);
+            if (existing != null) {
+                return ResponseEntity.ok(Map.of("ok", true, "data", createdWaybillData(existing)));
+            }
+        }
         Long customerId = asLong(body.get("customerId"));
         String destAddr = asString(body.get("destAddr"));
         if (destAddr == null) destAddr = asString(body.get("recvAddr"));
@@ -119,31 +128,32 @@ public class WaybillController {
         }
 
         Waybill w = new Waybill();
-        synchronized (store.lock) {
-            List<String> nos = store.waybillNos();
-            w.waybillNo = store.nextNo("88", 5, nos);
-            w.orderId = orderId;
-            w.orderNo = asString(body.get("orderNo"));
-            w.customerId = customerId;
-            w.sender = asString(body.get("sender"));
-            w.recvName = asString(body.get("recvName"));
-            w.recvAddr = destAddr;
-            w.product = String.valueOf(fee.get("product"));
-            w.firstKg = asDoubleOr(rate.get("first_kg"), 1);
-            w.firstPrice = asDoubleOr(rate.get("first_price"), 12);
-            w.contPrice = asDoubleOr(rate.get("cont_price"), 4);
-            w.volDivisor = asDoubleOr(rate.get("vol_divisor"), 6000);
-            w.insured = insured;
-            w.fee = asDoubleOr(fee.get("total"), 0);
-            w.feeDetail = asString(fee.get("detail"));
-            w.status = "已揽收";
-            w.createdAt = BillingStore.now();
-            w.promiseTime = promiseTime;
-            w.signedAt = null;
-            w.feeSnapshot = snapshotJson;
-            w.destZone = asString(fee.get("zone"));
-            store.saveWaybill(w); // ID 由库自增
+        w.waybillNo = store.nextWaybillNo();
+        w.orderId = orderId;
+        w.orderNo = asString(body.get("orderNo"));
+        w.customerId = customerId;
+        w.sender = asString(body.get("sender"));
+        w.recvName = asString(body.get("recvName"));
+        w.recvAddr = destAddr;
+        w.product = String.valueOf(fee.get("product"));
+        w.firstKg = asDoubleOr(rate.get("first_kg"), 1);
+        w.firstPrice = asDoubleOr(rate.get("first_price"), 12);
+        w.contPrice = asDoubleOr(rate.get("cont_price"), 4);
+        w.volDivisor = asDoubleOr(rate.get("vol_divisor"), 6000);
+        w.insured = insured;
+        w.fee = asDoubleOr(fee.get("total"), 0);
+        w.feeDetail = asString(fee.get("detail"));
+        w.status = "已揽收";
+        w.createdAt = BillingStore.now();
+        w.promiseTime = promiseTime;
+        w.signedAt = null;
+        w.feeSnapshot = snapshotJson;
+        w.destZone = asString(fee.get("zone"));
+        Waybill saved = createTx.insertOrGetExisting(w); // 冲突后在新事务读取已有运单
+        if (saved.waybillNo != null && !saved.waybillNo.equals(w.waybillNo)) {
+            return ResponseEntity.ok(Map.of("ok", true, "data", createdWaybillData(saved)));
         }
+        w = saved;
 
         // 返回对应原版 createWaybillForOrder 的返回对象
         Map<String, Object> data = new LinkedHashMap<>();
@@ -157,6 +167,40 @@ public class WaybillController {
         data.put("volWeight", fee.get("volWeight"));
         data.put("dims", fee.get("dims"));
         return ResponseEntity.ok(Map.of("ok", true, "data", data));
+    }
+
+    /** 重复揽收返回已有运单，字段与首次创建成功响应一致。 */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> createdWaybillData(Waybill w) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("waybill_no", w.waybillNo);
+        data.put("fee", BillingStore.num(w.fee));
+        data.put("detail", w.feeDetail);
+        data.put("promise_time", w.promiseTime);
+        Object items = null;
+        Object chargeKg = null;
+        Object volWeight = null;
+        Object dims = null;
+        Object zone = w.destZone;
+        if (w.feeSnapshot != null && !w.feeSnapshot.isBlank()) {
+            try {
+                Map<String, Object> snap = objectMapper.readValue(w.feeSnapshot, Map.class);
+                items = snap.get("items");
+                chargeKg = snap.get("chargeKg");
+                volWeight = snap.get("volWeight");
+                dims = snap.get("dims");
+                if (snap.get("zone") != null) zone = snap.get("zone");
+            } catch (Exception e) {
+                org.slf4j.LoggerFactory.getLogger(WaybillController.class)
+                        .warn("运单快照解析失败 waybill={}: {}", w.waybillNo, e.toString());
+            }
+        }
+        data.put("items", items);
+        data.put("zone", zone);
+        data.put("chargeKg", chargeKg);
+        data.put("volWeight", volWeight);
+        data.put("dims", dims);
+        return data;
     }
 
     /** 调 rate 试算；降级/异常/格式不对返回 null。 */
@@ -200,22 +244,31 @@ public class WaybillController {
 
     /* ---------------- 签收标记（出账前置状态） ---------------- */
 
+    @Transactional
     @PostMapping("/internal/waybills/{no}/sign")
     public ResponseEntity<?> sign(@PathVariable String no,
                                   @RequestBody(required = false) Map<String, Object> b) {
-        synchronized (store.lock) {
-            Waybill w = store.waybillByNo(no);
-            if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
-            String signedAt = b == null ? null : asString(b.get("signed_at"));
-            w.status = "已签收";
-            w.signedAt = signedAt == null ? BillingStore.now() : signedAt;
-            store.saveWaybill(w);
+        Waybill w = store.lockWaybill(no);
+        if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
+        if ("已签收".equals(w.status)) {
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("waybill_no", w.waybillNo);
             data.put("status", w.status);
             data.put("signed_at", w.signedAt);
             return ResponseEntity.ok(Map.of("ok", true, "data", data));
         }
+        if (!WB_FLOW.getOrDefault(w.status, List.of()).contains("已签收")) {
+            return fail("运单状态不能从「" + w.status + "」变更为「已签收」", HttpStatus.BAD_REQUEST);
+        }
+        String signedAt = b == null ? null : asString(b.get("signed_at"));
+        w.status = "已签收";
+        w.signedAt = signedAt == null ? BillingStore.now() : signedAt;
+        store.saveWaybill(w);
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("waybill_no", w.waybillNo);
+        data.put("status", w.status);
+        data.put("signed_at", w.signedAt);
+        return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     /* ---------------- 服务间内部接口（批次 4：task-service 读运单、按状态机推进运单状态） ----------------
@@ -231,42 +284,46 @@ public class WaybillController {
             "已签收", List.of("已关闭"),
             "已关闭", List.of());
 
+    @GetMapping("/internal/waybills/by-order/{orderId}")
+    public ResponseEntity<?> internalGetByOrder(@PathVariable long orderId) {
+        Waybill w = store.waybillByOrderId(orderId);
+        if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
+        return ResponseEntity.ok(Map.of("ok", true, "data", waybillJson(w, true)));
+    }
+
     @GetMapping("/internal/waybills/{no}")
     public ResponseEntity<?> internalGet(@PathVariable String no) {
-        synchronized (store.lock) {
-            Waybill w = store.waybillByNo(no);
-            if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
-            return ResponseEntity.ok(Map.of("ok", true, "data", waybillJson(w, true)));
-        }
+        Waybill w = store.waybillByNo(no);
+        if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
+        return ResponseEntity.ok(Map.of("ok", true, "data", waybillJson(w, true)));
     }
 
     /**
      * 对应 helpers.setWaybillStatus：同状态幂等直接成功（不套用附加字段，同原版早返回）；
      * 非法转移 400 文案与原版一致；to=已签收 时可附带 signed_at（原版签收走 extraSql 写 signed_at）。
      */
+    @Transactional
     @PostMapping("/internal/waybills/{no}/status")
     public ResponseEntity<?> internalStatus(@PathVariable String no,
                                             @RequestBody(required = false) Map<String, Object> b) {
         String to = b == null ? null : asString(b.get("to"));
         if (to == null || to.isBlank()) return fail("to 必填", HttpStatus.BAD_REQUEST);
         String signedAt = b == null ? null : asString(b.get("signed_at"));
-        synchronized (store.lock) {
-            Waybill w = store.waybillByNo(no);
-            if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
-            if (!w.status.equals(to)) {
-                if (!WB_FLOW.getOrDefault(w.status, List.of()).contains(to)) {
-                    return fail("运单状态不能从「" + w.status + "」变更为「" + to + "」", HttpStatus.BAD_REQUEST);
-                }
-                w.status = to;
-                if (signedAt != null) w.signedAt = signedAt;
-                store.saveWaybill(w); // 同状态幂等早返回，不写库
+        Waybill w = store.lockWaybill(no);
+        if (w == null) return fail("运单不存在", HttpStatus.NOT_FOUND);
+        if (!w.status.equals(to)) {
+            if (!WB_FLOW.getOrDefault(w.status, List.of()).contains(to)) {
+                return fail("运单状态不能从「" + w.status + "」变更为「" + to + "」", HttpStatus.BAD_REQUEST);
             }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("waybill_no", w.waybillNo);
-            data.put("status", w.status);
-            data.put("signed_at", w.signedAt);
-            return ResponseEntity.ok(Map.of("ok", true, "data", data));
+            w.status = to;
+            if (signedAt != null) w.signedAt = signedAt;
+            store.saveWaybill(w); // 同状态幂等早返回，不写库
         }
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("waybill_no", w.waybillNo);
+        data.put("status", w.status);
+        data.put("signed_at", w.signedAt);
+        return ResponseEntity.ok(Map.of("ok", true, "data", data));
     }
 
     /* ---------------- 服务间内部接口（批次 6：report-service 报表/汇总聚合读全量运单） ---------------- */
@@ -274,10 +331,8 @@ public class WaybillController {
     @GetMapping("/internal/waybills")
     public ResponseEntity<?> internalList() {
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            for (Waybill w : store.waybillsAsc()) { // 插入序 = id 升序，聚合口径与原版全表扫描一致
-                out.add(waybillJson(w, true));
-            }
+        for (Waybill w : store.waybillsAsc()) { // 插入序 = id 升序，聚合口径与原版全表扫描一致
+            out.add(waybillJson(w, true));
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
@@ -296,13 +351,11 @@ public class WaybillController {
             }
         }
         List<Map<String, Object>> out = new ArrayList<>();
-        synchronized (store.lock) {
-            List<Waybill> copy = store.waybillsDesc(); // ORDER BY w.id DESC
-            for (Waybill w : copy) {
-                if (ownId != null && !ownId.equals(w.customerId)) continue;
-                if ("customer".equals(role) && ownId == null) continue;
-                out.add(waybillJson(w, true));
-            }
+        List<Waybill> copy = store.waybillsDesc(); // ORDER BY w.id DESC
+        for (Waybill w : copy) {
+            if (ownId != null && !ownId.equals(w.customerId)) continue;
+            if ("customer".equals(role) && ownId == null) continue;
+            out.add(waybillJson(w, true));
         }
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }

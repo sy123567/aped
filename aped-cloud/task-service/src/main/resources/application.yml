@@ -1,6 +1,21 @@
 server:
   port: 8106
 spring:
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER}
+    password: ${RABBITMQ_PASSWORD}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    listener:
+      simple:
+        acknowledge-mode: auto
+        default-requeue-rejected: false
+        retry:
+          enabled: true
+          max-attempts: 5
+          initial-interval: 500ms
   application:
     name: task-service
   # MySQL 落库（2026-12-08）：库 aped_task，重启不丢；主机/端口/账号用环境变量覆盖，Docker 里由 compose 注入
@@ -8,10 +23,15 @@ spring:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/aped_task?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
     driver-class-name: com.mysql.cj.jdbc.Driver
     username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD:123456}
+    password: ${MYSQL_PASSWORD}
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    locations: classpath:db/migration
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     open-in-view: false
     properties:
       hibernate:
@@ -30,3 +50,14 @@ management:
   endpoint:
     health:
       show-details: always
+aped:
+  jwt:
+    secret: ${APED_JWT_SECRET}
+  internal:
+    token: ${APED_INTERNAL_TOKEN}
+  outbox:
+    enabled: true
+    poll-ms: 500
+logging:
+  pattern:
+    level: "%5p [${spring.application.name:},%X{traceId:-}]"

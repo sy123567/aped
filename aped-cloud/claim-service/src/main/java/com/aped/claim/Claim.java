@@ -39,6 +39,10 @@ public class Claim {
     /** 证据（照片等，原版迁移追加列） */
     private String evidence;
 
+    /** 待审批/已赔付时等于 exception_id，驳回后置空；唯一约束防止同一异常并发开两张有效理赔单。 */
+    @Column(name = "active_exception_id", unique = true)
+    private Long activeExceptionId;
+
     public long getId() {
         return id;
     }
@@ -101,5 +105,13 @@ public class Claim {
 
     public void setEvidence(String evidence) {
         this.evidence = evidence;
+    }
+
+    public Long getActiveExceptionId() {
+        return activeExceptionId;
+    }
+
+    public void setActiveExceptionId(Long activeExceptionId) {
+        this.activeExceptionId = activeExceptionId;
     }
 }

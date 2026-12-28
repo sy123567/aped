@@ -8,4 +8,6 @@ public interface NoticeRepository extends JpaRepository<Notice, Long> {
     List<Notice> findAllByOrderByIdDesc();
 
     List<Notice> findByRefNoOrderByIdDesc(String refNo);
+
+    boolean existsByEventId(String eventId);
 }

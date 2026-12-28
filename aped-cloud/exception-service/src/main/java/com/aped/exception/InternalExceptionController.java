@@ -40,9 +40,7 @@ public class InternalExceptionController {
     @GetMapping("/internal/exceptions")
     public ResponseEntity<?> listAll() {
         java.util.List<Map<String, Object>> out = new java.util.ArrayList<>();
-        synchronized (store.lock) {
-            for (ExceptionRecord r : store.listAll()) out.add(ExJson.exceptionJson(r));
-        }
+        for (ExceptionRecord r : store.listAll()) out.add(ExJson.exceptionJson(r));
         return ResponseEntity.ok(Map.of("ok", true, "data", out));
     }
 
@@ -54,10 +52,8 @@ public class InternalExceptionController {
     public ResponseEntity<?> create(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
         ExceptionRecord r;
-        synchronized (store.lock) {
-            r = store.create(asString(body.get("waybill_no")), asString(body.get("type")),
-                    asString(body.get("photos")), asString(body.get("desc_text")));
-        }
+        r = store.createOrGetOpen(asString(body.get("waybill_no")), asString(body.get("type")),
+                asString(body.get("photos")), asString(body.get("desc_text")));
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("id", r.getId());
         data.put("waybill_no", r.getWaybillNo());
@@ -72,9 +68,7 @@ public class InternalExceptionController {
         Long eid = ExJson.asLong(id);
         ExceptionRecord r = null;
         if (eid != null) {
-            synchronized (store.lock) {
-                r = store.byId(eid);
-            }
+            r = store.byId(eid);
         }
         if (r == null) return fail("异常单不存在", HttpStatus.NOT_FOUND);
         return ResponseEntity.ok(Map.of("ok", true, "data", ExJson.exceptionJson(r)));
@@ -91,36 +85,47 @@ public class InternalExceptionController {
     }
 
     /** 回写异常单字段：仅接受 status / severity / closed_at 的非 null 值，其余忽略。 */
+    @org.springframework.transaction.annotation.Transactional
     @PostMapping("/internal/exceptions/{id}/status")
     public ResponseEntity<?> updateStatus(@PathVariable String id,
                                           @RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
         Long eid = ExJson.asLong(id);
-        synchronized (store.lock) {
-            ExceptionRecord r = eid == null ? null : store.byId(eid);
+            ExceptionRecord r = eid == null ? null : store.lockById(eid);
             if (r == null) return fail("异常单不存在", HttpStatus.NOT_FOUND);
             String status = asString(body.get("status"));
-            if (status != null) r.setStatus(status);
-            String severity = asString(body.get("severity"));
-            if (severity != null) r.setSeverity(severity);
-            if (body.containsKey("closed_at")) r.setClosedAt(asString(body.get("closed_at")));
-            store.save(r);
-            return ResponseEntity.ok(Map.of("ok", true, "data", ExJson.exceptionJson(r)));
-        }
+            if (status != null) {
+                if (!allowedExceptionTransition(r.getStatus(), status)) {
+                    return fail("异常单状态不能从「" + r.getStatus() + "」变更为「" + status + "」", HttpStatus.BAD_REQUEST);
+                }
+                r.setStatus(status);
+            }
+        String severity = asString(body.get("severity"));
+        if (severity != null) r.setSeverity(severity);
+        if (body.containsKey("closed_at")) r.setClosedAt(asString(body.get("closed_at")));
+        store.save(r);
+        return ResponseEntity.ok(Map.of("ok", true, "data", ExJson.exceptionJson(r)));
     }
 
     @PostMapping("/internal/events")
     public ResponseEntity<?> addEvent(@RequestBody(required = false) Map<String, Object> b) {
         Map<String, Object> body = b == null ? Map.of() : b;
         ExceptionEvent e;
-        synchronized (store.lock) {
-            e = store.addEvent(asString(body.get("waybill_no")),
-                    asString(body.get("node")), asString(body.get("desc_text")),
-                    asString(body.get("order_no")));
-        }
+        e = store.addEvent(asString(body.get("waybill_no")),
+                asString(body.get("node")), asString(body.get("desc_text")),
+                asString(body.get("order_no")));
         // 批次 6：同步转发 track-service（全量轨迹收口），best-effort 不影响理赔写链
         events.publish(e.getWaybillNo(), e.getNode(), e.getDescText());
         return ResponseEntity.ok(Map.of("ok", true, "data", ExJson.eventJson(e)));
+    }
+
+    private static boolean allowedExceptionTransition(String from, String to) {
+        if (from == null || from.equals(to)) return true;
+        return switch (from) {
+            case "待处理" -> "待审批".equals(to) || "已关闭".equals(to);
+            case "待审批" -> "已理赔".equals(to) || "待处理".equals(to);
+            default -> false;
+        };
     }
 
     private static String asString(Object o) {

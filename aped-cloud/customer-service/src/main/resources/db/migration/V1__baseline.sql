@@ -1,0 +1,17 @@
+CREATE TABLE IF NOT EXISTS customers (
+    id BIGINT NOT NULL AUTO_INCREMENT,
+    name VARCHAR(255) NULL,
+    phone VARCHAR(255) NULL,
+    addr VARCHAR(255) NULL,
+    monthly INT NULL,
+    created_at VARCHAR(255) NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS grids (
+    grid_code VARCHAR(255) NOT NULL,
+    province VARCHAR(255) NULL,
+    city VARCHAR(255) NULL,
+    district VARCHAR(255) NULL,
+    PRIMARY KEY (grid_code)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

@@ -8,10 +8,15 @@ spring:
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/aped_customer?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&createDatabaseIfNotExist=true&allowPublicKeyRetrieval=true&useSSL=false
     driver-class-name: com.mysql.cj.jdbc.Driver
     username: ${MYSQL_USER:root}
-    password: ${MYSQL_PASSWORD:123456}
+    password: ${MYSQL_PASSWORD}
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    locations: classpath:db/migration
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: validate
     open-in-view: false
     properties:
       hibernate:
@@ -30,3 +35,11 @@ management:
   endpoint:
     health:
       show-details: always
+aped:
+  jwt:
+    secret: ${APED_JWT_SECRET}
+  internal:
+    token: ${APED_INTERNAL_TOKEN}
+logging:
+  pattern:
+    level: "%5p [${spring.application.name:},%X{traceId:-}]"

@@ -8,84 +8,13 @@ spring:
     redis:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
   cloud:
     gateway:
       server:
         webflux:
           routes:
-            - id: auth-service
-              uri: lb://auth-service
-              predicates:
-                - Path=/gw/auth-service/**
-              filters:
-                - StripPrefix=2
-            - id: order-service
-              uri: lb://order-service
-              predicates:
-                - Path=/gw/order-service/**
-              filters:
-                - StripPrefix=2
-            - id: customer-service
-              uri: lb://customer-service
-              predicates:
-                - Path=/gw/customer-service/**
-              filters:
-                - StripPrefix=2
-            - id: rate-service
-              uri: lb://rate-service
-              predicates:
-                - Path=/gw/rate-service/**
-              filters:
-                - StripPrefix=2
-            - id: billing-service
-              uri: lb://billing-service
-              predicates:
-                - Path=/gw/billing-service/**
-              filters:
-                - StripPrefix=2
-            - id: dispatch-service
-              uri: lb://dispatch-service
-              predicates:
-                - Path=/gw/dispatch-service/**
-              filters:
-                - StripPrefix=2
-            - id: task-service
-              uri: lb://task-service
-              predicates:
-                - Path=/gw/task-service/**
-              filters:
-                - StripPrefix=2
-            - id: exception-service
-              uri: lb://exception-service
-              predicates:
-                - Path=/gw/exception-service/**
-              filters:
-                - StripPrefix=2
-            - id: claim-service
-              uri: lb://claim-service
-              predicates:
-                - Path=/gw/claim-service/**
-              filters:
-                - StripPrefix=2
-            - id: track-service
-              uri: lb://track-service
-              predicates:
-                - Path=/gw/track-service/**
-              filters:
-                - StripPrefix=2
-            - id: report-service
-              uri: lb://report-service
-              predicates:
-                - Path=/gw/report-service/**
-              filters:
-                - StripPrefix=2
-            - id: notify-service
-              uri: lb://notify-service
-              predicates:
-                - Path=/gw/notify-service/**
-              filters:
-                - StripPrefix=2
-            # ===== 批次 7：/api 正式入口（与原版 server.js 的 /api 挂载表一一对应，StripPrefix=1 去掉 /api） =====
+            # ===== /api 正式入口（与原版 server.js 的 /api 挂载表一一对应，StripPrefix=1 去掉 /api） =====
             # /api/health 由网关本地 HealthController 处理（公开），不走路由。
             - id: api-auth
               uri: lb://auth-service
@@ -179,4 +108,11 @@ management:
 aped:
   jwt:
     # 与 auth-service 必须一致；仅本地开发默认值，生产部署须经环境变量覆盖
-    secret: ${APED_JWT_SECRET:aped-dev-secret-please-change-0123456789abcdef}
+    secret: ${APED_JWT_SECRET}
+  gateway:
+    redis-auth-fail-open: ${APED_REDIS_AUTH_FAIL_OPEN:false}
+    rate-limit:
+      enabled: ${APED_RATE_LIMIT_ENABLED:true}
+      window-ms: ${APED_RATE_LIMIT_WINDOW_MS:60000}
+      auth-requests: ${APED_RATE_LIMIT_AUTH_REQUESTS:20}
+      api-requests: ${APED_RATE_LIMIT_API_REQUESTS:600}

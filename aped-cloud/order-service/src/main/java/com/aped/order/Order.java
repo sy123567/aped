@@ -21,7 +21,7 @@ public class Order {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private long id;
 
-    /** 业务单号：SO + yymmdd + 5 位流水，唯一 */
+    /** 业务单号：SO + yymmdd + 8 位流水（旧数据可能仍是 5 位），唯一 */
     @Column(name = "order_no", unique = true)
     private String orderNo;
 

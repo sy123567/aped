@@ -27,9 +27,7 @@ public class InternalClaimController {
     @GetMapping("/internal/claims")
     public ResponseEntity<?> list(@RequestParam(name = "exception_id", required = false) Long exceptionId) {
         List<Claim> rows;
-        synchronized (store.lock) {
-            rows = exceptionId == null ? new ArrayList<>(store.all()) : store.byException(exceptionId);
-        }
+        rows = exceptionId == null ? new ArrayList<>(store.all()) : store.byException(exceptionId);
         rows.sort((a, b) -> Long.compare(b.getId(), a.getId()));
         List<Map<String, Object>> out = new ArrayList<>();
         for (Claim c : rows) out.add(ClaimJson.claimJson(c));

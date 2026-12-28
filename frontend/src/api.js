@@ -11,7 +11,7 @@ export const session = {
 };
 
 async function call(path, opts = {}) {
-  const headers = {};
+  const headers = { ...(opts.headers || {}) };
   if (opts.body) headers['Content-Type'] = 'application/json';
   if (session.token) headers.Authorization = 'Bearer ' + session.token;
 
@@ -47,7 +47,11 @@ export const api = {
 
   // 订单服务
   orders: () => call('/orders'),
-  createOrder: (b) => call('/orders', { method: 'POST', body: b }),
+  createOrder: (b, idemKey) => call('/orders', {
+    method: 'POST',
+    body: b,
+    headers: idemKey ? { 'Idempotency-Key': idemKey } : {},
+  }),
   quote: (b) => call('/orders/quote', { method: 'POST', body: b }),
   cancelOrder: (id, reason) => call(`/orders/${id}/cancel`, { method: 'POST', body: { reason } }),
   customers: () => call('/customers'),

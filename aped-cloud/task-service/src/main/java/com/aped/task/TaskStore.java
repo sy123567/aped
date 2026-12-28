@@ -1,6 +1,9 @@
 package com.aped.task;
 
 import jakarta.annotation.PostConstruct;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDateTime;
@@ -54,6 +57,9 @@ public class TaskStore {
     private final PickupTaskRepository pickupRepo;
     private final DeliveryTaskRepository deliveryRepo;
     private final TransitLogRepository transitRepo;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public TaskStore(EmployeeRepository employeeRepo, RoutingHubRepository hubRepo,
                      PickupTaskRepository pickupRepo, DeliveryTaskRepository deliveryRepo,
@@ -118,6 +124,16 @@ public class TaskStore {
         return pickupRepo.findById(id).orElse(null);
     }
 
+    public PickupTask lockPickup(long id) {
+        PickupTask t = pickupRepo.findForUpdate(id).orElse(null);
+        if (t != null) entityManager.refresh(t, LockModeType.PESSIMISTIC_WRITE);
+        return t;
+    }
+
+    public List<PickupTask> lockPickupsByOrder(long orderId) {
+        return pickupRepo.findByOrderIdForUpdate(orderId);
+    }
+
     @Transactional
     public PickupTask savePickup(PickupTask t) {
         return pickupRepo.save(t);
@@ -132,6 +148,16 @@ public class TaskStore {
 
     public DeliveryTask deliveryById(long id) {
         return deliveryRepo.findById(id).orElse(null);
+    }
+
+    public DeliveryTask lockDelivery(long id) {
+        DeliveryTask t = deliveryRepo.findForUpdate(id).orElse(null);
+        if (t != null) entityManager.refresh(t, LockModeType.PESSIMISTIC_WRITE);
+        return t;
+    }
+
+    public List<DeliveryTask> lockDeliveriesByWaybill(String waybillNo) {
+        return deliveryRepo.findByWaybillNoForUpdate(waybillNo);
     }
 
     @Transactional

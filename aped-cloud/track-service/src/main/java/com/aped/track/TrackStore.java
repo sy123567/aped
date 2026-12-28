@@ -47,12 +47,17 @@ public class TrackStore {
 
     @Transactional
     EventRow addEvent(String waybillNo, String orderNo, String node, String descText) {
+        return addEvent(waybillNo, orderNo, node, descText, null);
+    }
+
+    EventRow addEvent(String waybillNo, String orderNo, String node, String descText, String eventId) {
         Event e = new Event();
         e.setWaybillNo(waybillNo == null ? "" : waybillNo);
         e.setOrderNo(orderNo);
         e.setNode(node);
         e.setDescText(descText);
         e.setCreatedAt(now());
+        e.setEventId(eventId);
         e = repo.save(e);
         return toRow(e);
     }
